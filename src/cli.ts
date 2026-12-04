@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 import guide from "../AGENTS.md" with { type: "text" };
+import profilesGuide from "../docs/profiles.md" with { type: "text" };
 import darwinProfiles from "../profiles.darwin.toml" with { type: "text" };
 import example from "../profiles.example.toml" with { type: "text" };
 import { version } from "../package.json";
@@ -26,6 +27,7 @@ const HELP = `llmpick: choose which local model is served, and see and stop what
                               a profile has the same id
   llmpick download <profile>  fetch the profile's missing model files
   llmpick init                write a starter profiles file to edit
+  llmpick help profiles       print the profiles file guide
   llmpick agents              print the guide for coding agents: commands, output, cautions
   llmpick sync                point harnesses at what is serving (llmpick does this itself)
 
@@ -126,6 +128,7 @@ async function main() {
   if (flags.help) return console.log(HELP);
   if (flags.version) return console.log(version);
   const [cmd, ...terms] = positionals;
+  if (cmd === "help") return console.log(terms[0] === "profiles" ? profilesGuide : HELP);
   if (cmd === "agents") return console.log(guide);
   if (cmd === "init") {
     const path = configPath();

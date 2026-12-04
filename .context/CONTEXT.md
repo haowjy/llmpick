@@ -112,7 +112,7 @@ and `harness` use `template`.
 | `template.ts` | `{name}` placeholders in config values: `names` lists the ones a template uses, `fill` replaces them. Used for a profile's arguments and a harness's entry; knows nothing about either. |
 | `harness.ts` | Putting an entry into a harness's JSON config file and taking it out: finding the file, filling the template, editing in place. Knows no particular harness, and nothing about systemd. |
 | `ui.ts` | Wording shared by both front ends: a profile's state word, its detail rows, the confirmation question, number formats. It formats a snapshot and looks nothing up itself. |
-| `cli.ts` | Argument parsing and the subcommands; prints text or JSON. Also `init` and `agents`, which write or print files compiled into the executable. |
+| `cli.ts` | Argument parsing and the subcommands; prints text or JSON. Also `init`, `agents` and `help profiles`, which write or print files compiled into the executable. |
 | `tui.tsx` | The dashboard, built with Ink (React for terminals). Polls `snapshot` every 2 seconds. |
 
 A profile's state has one vocabulary (`serving`, `loading`, `starting`, `stopping`, `available`, `not downloaded`,

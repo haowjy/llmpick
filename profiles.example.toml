@@ -1,66 +1,10 @@
-# What llmpick can serve. This is the starter file `llmpick init` writes:
-# replace the example engine and profile with your own. There is no command
-# for adding one, and llmpick reads this file on every run.
+# What llmpick can serve. Run `llmpick help profiles` for the field reference,
+# setup steps and examples. Edit these blocks rather than repeating their ids.
 #
-# Only facts that cannot be checked go here. Whether an engine is installed,
-# whether files are downloaded and whether a profile is serving are all
-# worked out when llmpick runs, so never record them here.
-#
-# ADD AN ENGINE (a program that serves models). Install it first, then:
-#
-#   [engines.<id>]
-#   name = "..."       shown in lists
-#   version = "..."    shown in lists; kept current by hand
-#   version_command = [...]   optional: a command and its arguments. llmpick
-#                      runs it and uses the version line from its output. If
-#                      it fails, prints nothing or takes over 2 seconds, use
-#                      `version` instead. Example: ["my-engine", "--version"]
-#   bin = "..."        a command on PATH, or a full path
-#   cwd = "..."        optional: directory to run from
-#   requires = "..."   optional: a path that must exist for the engine to count
-#                      as installed, when bin is generic (python)
-#
-#   health = "..."     optional: the path that answers once the server can
-#                      take requests. Default "/health".
-#
-# ADD A MODEL (weights on disk, and where to download them):
-#
-#   [models."<id>"]    letters, digits, . _ - only. Name it <model>-<quant>,
-#                      such as qwen3.5-9b-q8. The same model in another format
-#                      (GGUF, MLX) is another model: they are different files.
-#   dir = "..."        the folder its files are in
-#   repo = "..."       optional Hugging Face repo for `llmpick download`.
-#                      With no repo, put the model files in `dir` yourself.
-#   files = { weights = "file.gguf", ... }   names on the left are free. A
-#                      split GGUF lists every part. Leave `files` out to mean
-#                      the whole folder in `dir` (for example, MLX models),
-#                      with or without a `repo`. Omit both `dir` and `files`
-#                      if the engine manages its own files.
-#
-# ADD A PROFILE (one thing to serve: an engine, a model, a port):
-#
-#   [profiles."<id>"]  letters, digits, . _ - only. Usually the model's id, or
-#                      <model>-<engine> when one model has several engines.
-#                      Rename a profile only while it is stopped. Profiles are
-#                      listed in this file's order, so put the one to try first.
-#   engine = "<engine id>"
-#   model = "<model id>"
-#   port = 18080       profiles may share a port; one serves at a time
-#   args = [...]       the engine's arguments, one item each. {port} is the
-#                      port above, {dir} the model's folder, and {<name>} the
-#                      full path of that entry in the model's files.
-#   context, note, published, local          optional, display only. Speeds are
-#                      tok/s at 3K / 32K / 100K prompt tokens unless they say
-#                      otherwise; local is what was measured on this machine.
-#
-# A profile written before [models] existed keeps dir, repo and files itself;
-# that still works.
-#
-# Then check it: `llmpick show <id>` prints the resolved command, marks each
-# file present or missing, and compares the model's size with this machine's
-# memory; it reports a mistake in this file as an error. `llmpick ls <words>`
-# finds profiles by model or engine. `llmpick download <id>` fetches missing
-# files.
+# Engines: bin, name, version, version_command, cwd, requires, health
+# Models: dir, repo, files
+# Profiles: engine, model, port, args, context, note, published, local
+# Harnesses: see the comments above their blocks below.
 
 [engines.llamacpp]
 name = "llama.cpp"

@@ -1,3 +1,6 @@
+# Apple Silicon engines, models and profiles. Run `llmpick help profiles`
+# for field defaults and examples. Give each MLX model its own folder.
+
 [engines.mlx]
 name = "mlx-lm"
 bin = "mlx_lm.server"   # installed by: uv tool install mlx-lm (or pipx install mlx-lm)

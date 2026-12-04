@@ -131,6 +131,7 @@ llmpick show <id>           a profile (how it runs), a model (files, disk use, e
                             when a profile has the same id
 llmpick download <profile>  fetch the profile's missing model files
 llmpick init                write a starter profiles file to edit
+llmpick help profiles       print the profiles file guide
 llmpick agents              print the guide for coding agents
 llmpick sync                point harnesses at what is serving (llmpick does this itself)
 ```
@@ -140,41 +141,29 @@ Quit the dashboard with `ctrl+q` (or `ctrl+c`). Quitting leaves the server runni
 
 ## Add an engine or a model
 
-Edit `~/.config/llmpick/profiles.toml`. The comment at the top of the file lists every field. In
-short, an engine is a program, a model is files on disk, and a profile pairs them:
+Edit `~/.config/llmpick/profiles.toml` (`llmpick init` creates a starter file). An
+engine is a program, a model is weights on disk, and a profile pairs them. Edit matching
+tables in the starter file rather than adding the same id twice. For example:
 
 ```toml
 [engines.llamacpp]
-name = "llama.cpp"
 bin = "llama-server"
 
-[models."qwen3-14b-q4"]
+[models.qwen3-14b-q4]
 dir = "~/models"
 repo = "Qwen/Qwen3-14B-GGUF"
-files = { weights = "Qwen3-14B-Q4_K_M.gguf" }   # leave out to use the whole folder
+files = { weights = "Qwen3-14B-Q4_K_M.gguf" }
 
-[profiles."qwen3-14b-q4"]
+[profiles.qwen3-14b-q4]
 engine = "llamacpp"
 model = "qwen3-14b-q4"
 port = 18080
-args = ["-m", "{weights}", "-c", "32768", "--host", "127.0.0.1", "--port", "{port}"]
+args = ["-m", "{weights}", "-c", "8192", "--host", "127.0.0.1", "--port", "{port}"]
 ```
 
-Then `llmpick show qwen3-14b-q4` to check it (`--model` for its files and disk use), `llmpick download qwen3-14b-q4` to fetch the
-files, and `llmpick start qwen3-14b-q4`. `llmpick ls qwen3-14b` lists every engine set up for that
-model, and `llmpick ls llamacpp` every model on that engine. A profile file written before
-`[models]` existed, with `dir`, `repo` and `files` on the profile, still works. Its inline
-model takes the profile's id, so another profile can also refer to it with `model =`.
-
-Leave out `files` to use all of `dir` as one model (for example, an MLX model folder).
-If you omit `repo`, put the files there yourself before starting the profile.
-
-A model bigger than the machine's memory (RAM, plus VRAM on Linux) is `won't fit` and does not
-start. One that fits the machine but not the GPU's share is marked tight in `show --model`: it may run
-partly on the CPU, or fail to load. The check uses the files' size only, not the context.
-
-Only facts that cannot be checked go in the file. Whether an engine is installed, files are
-downloaded, or a profile is serving is worked out on every run.
+Check it with `llmpick show qwen3-14b-q4`, then use `llmpick download qwen3-14b-q4` if the
+weights are missing. See the [profiles guide](docs/profiles.md) for engine installation,
+every field and more examples, or run `llmpick help profiles` to read it in your terminal.
 
 ## How it works
 

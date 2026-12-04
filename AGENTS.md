@@ -113,8 +113,17 @@ after loading it and is not a problem.
 
 ## Add an engine, a model or a harness
 
-Edit `~/.config/llmpick/profiles.toml` (`llmpick init` writes a starter one). Engines
-(`[engines.<id>]`, programs) and models (`[models.<id>]`, files and an optional repo) are
-listed once each; a profile (`[profiles.<id>]`) pairs one engine with one model, a port and
-arguments. The comment at its top lists every field, and the comment above the harness blocks explains those. Check the
-result with `llmpick show <id>`, which reports mistakes in the file.
+Run `llmpick help profiles` before editing `~/.config/llmpick/profiles.toml` (`llmpick init`
+creates a starter file).
+
+- Define engines and models once; pair their ids in profiles with `engine` and `model`.
+  Keep `dir`, `repo` and `files` on the named model, not the profile.
+- Use one string per argument in `args`. Pass `{port}` for the listening port, `{dir}` for
+  a whole model folder, and a key from `files` (e.g. `{weights}`) for a named file.
+- List all parts of a split GGUF. For a whole MLX folder leave out `files`; don't reuse a
+  GGUF model id for MLX weights.
+- For harnesses, use the starter blocks as a pattern. llmpick owns the entry named by
+  `at`; don't point it at a user's own settings.
+
+Check with `llmpick show <profile-id>` for the resolved command and
+`llmpick show --model <model-id>` for files and fit.
