@@ -1,6 +1,6 @@
 // Wording and formatting shared by the commands and the dashboard.
 
-import { type ProfileStatus, endpoint, missing } from "./runtime";
+import { type ProfileStatus, type Snapshot, endpoint, huggingFace, missing, need } from "./runtime";
 
 const color = !!process.stdout.isTTY && !process.env.NO_COLOR;
 const sgr = (code: string) => (s: string) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -37,6 +37,7 @@ const LOOK = {
   available: { dot: "○", paint: (text: string) => text },
   "not downloaded": { dot: "·", paint: dim, faint: true },
   "engine missing": { dot: "·", paint: dim, faint: true },
+  "won't fit": { dot: "·", paint: dim, faint: true },
 } satisfies Record<string, { dot: string; paint: (text: string) => string; faint?: true }>;
 
 /** A profile's standing: the plain word (also the JSON `state`), and its marker and label as shown. */
@@ -48,6 +49,7 @@ export function phase(s: ProfileStatus): { word: string; dot: string; label: str
     : u.state === "failed" ? "crashed"
     : !s.bin ? "engine missing"
     : missing(s).length ? "not downloaded"
+    : s.fit === "too big" ? "won't fit"
     : "available";
   const look: { dot: string; paint: (text: string) => string; faint?: true } = LOOK[word];
   return { word, dot: look.paint(look.dot), label: look.paint(u.exitCode === null ? word : `${word} (exit ${u.exitCode})`), faint: !!look.faint };
@@ -84,16 +86,22 @@ export function stopQuestion(id: string, stops: string[]): string | null {
 }
 
 /** Everything about one profile, as label and value pairs. */
-export function detail(s: ProfileStatus): [string, string][] {
+export function detail(s: ProfileStatus, snap: Snapshot): [string, string][] {
   const p = s.profile;
   const rows: [string, string][] = [];
   const add = (label: string, value: string | undefined) => value && rows.push([label, value]);
   // First, because the dashboard's list shows only a marker and this is where the word is.
   add("state", phase(s).label + (s.unit.since ? ` for ${ago(s.unit.since)}` : ""));
   add("engine", `${engineLabel(s)}  ${s.bin ? dim(s.bin) : red(`not installed (${p.engine.requires ?? p.engine.bin})`)}`);
+  add("model", p.model.id === p.id ? undefined : p.model.id);
   add("context", p.context);
   for (const f of s.files) add(f.key, f.size === null ? `${red("✗")} ${f.name} ${red("missing")}` : `${green("✓")} ${f.name} ${dim(gb(f.size))}`);
-  add("folder", p.dir && p.dir + (p.repo ? dim(`  from ${p.repo}`) : ""));
+  add("folder", p.model.dir);
+  add("from", huggingFace(p.model));
+  if (missing(s).length && p.model.repo) add("download", `llmpick download ${p.id}`);
+  const bytes = need(s);
+  const memoryNote = s.fit === "too big" ? red("  more than this machine has") : s.fit === "tight" ? yellow("  tight: more than the GPU holds") : "";
+  if (bytes !== null) add("memory", `${gb(bytes)} of ${gb(snap.memory.total)}${memoryNote}`);
   add("published", p.published && `${p.published} ${dim("tok/s")}`);
   add("measured", p.local && `${p.local} ${dim("tok/s here")}`);
   add("endpoint", endpoint(p));

@@ -1,16 +1,35 @@
+[engines.mlx]
+name = "mlx-lm"
+bin = "mlx_lm.server"   # installed by: uv tool install mlx-lm (or pipx install mlx-lm)
+
 [engines.llamacpp]
 name = "llama.cpp"
 version = "b0000"
 version_command = ["llama-server", "--version"]
-bin = "llama-server"
+bin = "llama-server"    # brew install llama.cpp
 
-# Apple Silicon starter. One model at a time on unified memory; do not KeepAlive three judges.
-[profiles."qwen3-14b-q4"]
-engine = "llamacpp"
-port = 18080
-context = "32K"
-note = "Fits comfortably on a 48 GB Mac. llama.cpp uses Metal; no -ngl."
+# Apple Silicon starter. MLX first: it is built for this hardware. The same
+# model as GGUF on llama.cpp (Metal) is second. One serves at a time.
+[models."qwen3-14b-mlx-4bit"]
+dir = "~/models/Qwen3-14B-4bit"
+repo = "mlx-community/Qwen3-14B-4bit"
+
+[models."qwen3-14b-q4"]
 dir = "~/models"
 repo = "Qwen/Qwen3-14B-GGUF"
 files = { weights = "Qwen3-14B-Q4_K_M.gguf" }
+
+[profiles."qwen3-14b-mlx-4bit"]
+engine = "mlx"
+model = "qwen3-14b-mlx-4bit"
+port = 18080
+note = "MLX, built for Apple Silicon."
+args = ["--model", "{dir}", "--host", "127.0.0.1", "--port", "{port}"]
+
+[profiles."qwen3-14b-q4"]
+engine = "llamacpp"
+model = "qwen3-14b-q4"
+port = 18080
+context = "32K"
+note = "llama.cpp on Metal; no -ngl needed."
 args = ["-m", "{weights}", "-c", "32768", "-fa", "on", "--host", "127.0.0.1", "--port", "{port}"]

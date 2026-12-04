@@ -1,4 +1,4 @@
-// Reads profiles.toml into engines, profiles and harnesses.
+// Reads profiles.toml into engines, models, the profiles that pair them, and harnesses.
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fill, names } from "./template";
 
 export type Engine = {
+  id: string;
   name: string;
   /** As typed in the profiles file, until `versionCommand` has been asked. */
   version: string;
@@ -22,15 +23,26 @@ export type Engine = {
 
 export type ModelFile = { key: string; name: string; path: string };
 
+/** Weights on disk: named files in `dir`, or with no files and a repo, the whole repo in `dir`. */
+export type Model = {
+  id: string;
+  dir: string;
+  /** Hugging Face repo to download from. */
+  repo?: string;
+  files: ModelFile[];
+};
+
+/** Whether the model is a whole repo folder (MLX, safetensors) rather than named files. */
+export const wholeRepo = (m: Model) => !m.files.length && !!m.repo;
+
+/** One thing to serve: an engine, the model it loads, a port and the engine's arguments. */
 export type Profile = {
   id: string;
   engine: Engine;
+  model: Model;
   port: number;
   context: string;
   note: string;
-  dir: string;
-  repo?: string;
-  files: ModelFile[];
   args: string[];
   published?: string;
   local?: string;
@@ -90,6 +102,7 @@ export function loadConfig(): Config {
     if (cmd !== undefined && !(Array.isArray(cmd) && cmd.length && cmd.every((x) => typeof x === "string")))
       bad(`engines.${id}`, "needs `version_command` as a list of strings: a command and its arguments");
     engines.set(id, {
+      id,
       name: e.name ?? id,
       version: e.version ?? "",
       versionCommand: cmd,
@@ -100,6 +113,19 @@ export function loadConfig(): Config {
     });
   }
 
+  const readModel = (where: string, id: string, m: any): Model => {
+    const dir: string = expandHome(m.dir ?? "");
+    const files: ModelFile[] = Object.entries<any>(m.files ?? {}).map(([key, name]) => ({
+      key,
+      name: String(name),
+      path: join(dir, String(name)),
+    }));
+    if ((files.length || m.repo) && !dir) bad(where, "needs `dir`, the folder its files are in");
+    return { id, dir, repo: m.repo, files };
+  };
+  const models = new Map<string, Model>();
+  for (const [id, m] of Object.entries<any>(raw.models ?? {})) models.set(id, readModel(`models.${id}`, id, m));
+
   const profiles: Profile[] = [];
   for (const [id, p] of Object.entries<any>(raw.profiles ?? {})) {
     const where = `profiles.${id}`;
@@ -108,26 +134,23 @@ export function loadConfig(): Config {
     const engine = engines.get(p.engine) ?? bad(where, `names an unknown engine "${p.engine}"`);
     if (!Number.isInteger(p.port)) bad(where, "needs an integer `port`");
     if (!Array.isArray(p.args)) bad(where, "needs `args` as a list");
-    const dir: string = expandHome(p.dir ?? "");
-    const files: ModelFile[] = Object.entries<any>(p.files ?? {}).map(([key, name]) => ({
-      key,
-      name: String(name),
-      path: join(dir, String(name)),
-    }));
-    if (files.length && !dir) bad(where, "lists `files` but has no `dir`");
-    const values: Record<string, string> = { port: String(p.port), dir };
-    for (const f of files) values[f.key] = f.path;
+    const inline = ["dir", "files", "repo"].filter((k) => p[k] !== undefined);
+    // A profile written before [models] existed carries its model itself; it still loads.
+    const model =
+      p.model === undefined ? readModel(where, id, p)
+      : inline.length ? bad(where, `names model "${p.model}" and also has ${inline.join(", ")}; those belong on the model`)
+      : (models.get(p.model) ?? bad(where, `names an unknown model "${p.model}"`));
+    const values: Record<string, string> = { port: String(p.port), dir: model.dir };
+    for (const f of model.files) values[f.key] = f.path;
     for (const k of names(p.args)) if (!Object.hasOwn(values, k)) bad(where, `uses {${k}} in args, which is not port, dir or a file name`);
     const args: string[] = fill(p.args.map(String), values);
     profiles.push({
       id,
       engine,
+      model,
       port: p.port,
       context: p.context ?? "",
       note: p.note ?? "",
-      dir,
-      repo: p.repo,
-      files,
       args,
       published: p.published,
       local: p.local,
@@ -148,12 +171,13 @@ export function loadConfig(): Config {
 }
 
 function haystack(p: Profile): string {
-  return [p.id, p.engine.name, p.engine.version, ...p.files.map((f) => f.name)]
+  const m = p.model;
+  return [p.id, p.engine.id, p.engine.name, p.engine.version, m.id, m.repo ?? "", ...m.files.map((f) => f.name)]
     .join(" ")
     .toLowerCase();
 }
 
-/** Profiles whose text contains every term. No terms matches everything. */
+/** Profiles whose text contains every term: so a model's id finds its engines, and an engine's id its models. No terms matches everything. */
 export function search(cfg: Config, terms: string[]): Profile[] {
   const want = terms.map((t) => t.toLowerCase()).filter(Boolean);
   return cfg.profiles.filter((p) => want.every((t) => haystack(p).includes(t)));

@@ -9,7 +9,7 @@ import darwinProfiles from "../profiles.darwin.toml" with { type: "text" };
 import example from "../profiles.example.toml" with { type: "text" };
 import { version } from "../package.json";
 import { type Profile, UserError, configPath, loadConfig, resolve, search } from "./config";
-import { type ProfileStatus, type Snapshot, askVersions, attach, endpoint, freeSpace, live, logCommand, plan, serve, snapshot, statusOf, stopAll, sync } from "./runtime";
+import { type ProfileStatus, type Snapshot, askVersions, attach, endpoint, fetchCommand, freeSpace, huggingFace, live, logCommand, missing, noHf, plan, serve, snapshot, statusOf, stopAll, sync } from "./runtime";
 import { COLUMNS, ago, bold, detail, dim, engineLabel, harnessLine, memoryLine, mib, pad, phase, red, speed, stopQuestion, visible } from "./ui";
 
 const HELP = `llmpick: choose which local model is served, and see and stop what is.
@@ -34,11 +34,16 @@ const HELP = `llmpick: choose which local model is served, and see and stop what
 
 Engines and models are defined in ~/.config/llmpick/profiles.toml.`;
 
+const fail = (message: string): never => {
+  throw new UserError(message);
+};
+
 const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
 
 const toJson = (s: ProfileStatus) => ({
   id: s.profile.id,
   engine: engineLabel(s),
+  model: s.profile.model.id,
   state: phase(s).word,
   endpoint: endpoint(s.profile),
   pid: s.unit.pid,
@@ -87,9 +92,9 @@ function printList(list: ProfileStatus[], json: boolean) {
   for (const s of list) console.log(`${phase(s).dot} ${pad(bold(s.profile.id), idW)}  ${pad(phase(s).label, 14)}  ${pad(speed(s), speedW)}  ${dim(engineLabel(s))}`);
 }
 
-function printDetail(s: ProfileStatus) {
+function printDetail(snap: Snapshot, s: ProfileStatus) {
   console.log(`${phase(s).dot} ${bold(s.profile.id)}`);
-  for (const [k, v] of detail(s)) console.log(`  ${pad(dim(k), 10)} ${v.replaceAll("\n", "\n" + " ".repeat(13))}`);
+  for (const [k, v] of detail(s, snap)) console.log(`  ${pad(dim(k), 10)} ${v.replaceAll("\n", "\n" + " ".repeat(13))}`);
 }
 
 async function main() {
@@ -117,8 +122,10 @@ async function main() {
       ? example.replace(/\[engines\.llamacpp\][\s\S]*?(?=\n# HARNESSES)/, `${darwinProfiles.trim()}\n\n`)
       : example;
     writeFileSync(path, body);
-    const kind = apple ? "Apple Silicon, llama.cpp on Metal, qwen3-14b-q4" : "Linux, llama.cpp with GPU offload, qwen3-14b-q4";
-    return console.log(`Wrote ${path}\nStarter: ${kind}\nPut llama-server on PATH, then: llmpick download qwen3-14b-q4`);
+    const next = apple
+      ? "Starter: Apple Silicon. qwen3-14b on mlx-lm first, the same model as GGUF on llama.cpp second.\nInstall mlx-lm (uv tool install mlx-lm) and the hf command, then: llmpick download qwen3-14b-mlx-4bit"
+      : "Starter: Linux, llama.cpp with GPU offload.\nPut llama-server on PATH, install the hf command, then: llmpick download qwen3-14b-q4";
+    return console.log(`Wrote ${path}\n${next}`);
   }
   const cfg = await askVersions(loadConfig());
   // Asks only a person: a script or agent that runs a command means it.
@@ -128,7 +135,7 @@ async function main() {
     const snap = await snapshot(cfg);
     const todo = plan(snap, statusOf(snap, p));
     if (todo.kind === "blocked") throw new UserError(`Cannot start ${p.id}: ${todo.why}`);
-    if (todo.kind === "download") throw new UserError(`${p.id} is not downloaded. Run: llmpick download ${p.id}`);
+    if (todo.kind === "download") throw new UserError(`${p.id} is not downloaded. Run: llmpick download ${p.id}   (${huggingFace(p.model)})`);
     const question = stopQuestion(p.id, todo.stops);
     if (question && !sure && !confirm(question)) return;
     let shown = "";
@@ -156,8 +163,10 @@ async function main() {
       if (!hits.length) throw new UserError(`No profile matches "${terms.join(" ")}"`);
       return printList(hits, flags.json);
     }
-    case "show":
-      return printDetail(statusOf(await snapshot(cfg), resolve(cfg, terms)));
+    case "show": {
+      const snap = await snapshot(cfg);
+      return printDetail(snap, statusOf(snap, resolve(cfg, terms)));
+    }
     case "start":
       return start(resolve(cfg, terms), false);
     case "restart": {
@@ -179,11 +188,14 @@ async function main() {
     case "download": {
       const p = resolve(cfg, terms);
       const snap = await snapshot(cfg);
-      const todo = plan(snap, statusOf(snap, p));
-      if (todo.kind === "blocked") throw new UserError(`Cannot download ${p.id}: ${todo.why}`);
-      if (todo.kind === "go") return console.log(`${p.id}: every file is already in ${p.dir}`);
-      console.log(`${dim("$")} ${todo.command.join(" ")}\n${dim(`${await freeSpace(p.dir)} free in ${p.dir}`)}`);
-      if (confirm("Download now?")) process.exitCode = await attach(todo.command);
+      const s = statusOf(snap, p);
+      const m = p.model;
+      if (!missing(s).length) return console.log(`${p.id}: model ${m.id} is already in ${m.dir}`);
+      const command = fetchCommand(s) ?? fail(`Cannot download ${p.id}: model ${m.id} has no repo to download from`);
+      const cannot = noHf(m);
+      if (cannot) throw new UserError(cannot);
+      console.log(`${huggingFace(m)}\n${dim("$")} ${command.join(" ")}\n${dim(`${await freeSpace(m.dir)} free in ${m.dir}`)}`);
+      if (confirm("Download now?")) process.exitCode = await attach(command);
       return;
     }
     default:

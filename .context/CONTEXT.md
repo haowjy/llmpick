@@ -14,11 +14,13 @@ serving. It is a thin controller: it starts nothing itself and remembers nothing
    launchd plist lives under `~/Library/Application Support/llmpick/units` so it is not loaded
    at login; bootstrap/kickstart starts it, bootout stops it.
 2. **`~/.config/llmpick/profiles.toml` holds only what cannot be checked.** An engine is a program that serves
-   models; a profile is one thing to serve (engine, model files, port, arguments). Ports and
+   models; a model is weights on disk and the Hugging Face repo they come from; a profile is one
+   thing to serve, pairing an engine with a model, a port and arguments. Ports and
    speeds are written there by hand. So is an engine's version, unless the engine has a
    `version_command`: llmpick then runs that once per launch (`askVersions`, two seconds at
    most) and shows what it prints, so an engine update needs no edit. Whether an engine is
-   installed, files are downloaded or a profile is running is worked out on every run.
+   installed, files are downloaded, a model fits in memory or a profile is running is worked out
+   on every run.
 3. **One profile serves at a time.** The card holds one model, so starting a profile stops
    whatever llmpick is serving first. Restart is the same operation on the profile already
    serving.
@@ -79,8 +81,10 @@ needs one particular model checks `status` for the profile's id first. For the s
 Both front ends follow the same two steps, and both live in `runtime.ts`:
 
 - `plan(snapshot, profile)` says what starting takes right now. It returns one of three
-  answers: `blocked` (engine missing, or files missing with nowhere to fetch them), `download`
-  (with the `hf` command to run), or `go` (with the ids that must stop first).
+  answers: `blocked` (engine missing, files missing with nowhere to fetch them, or a model bigger
+  than the machine's memory), `download` (with the `hf` command to run), or `go` (with the ids
+  that must stop first). `llmpick download` builds the same `hf` command (`fetchCommand`) without
+  asking `plan`, since fetching a model does not need its engine.
 - `serve(config, profile)` does it: takes a fresh snapshot, stops what is serving, checks the
   port is free, starts the OS job (`systemd-run` or `launchctl bootstrap`/`kickstart`), then
   polls the job and the engine's health path until the server answers. It throws with the last
@@ -100,8 +104,8 @@ and `harness` use `template`.
 
 | File | Owns |
 |---|---|
-| `config.ts` | Finds, reads and validates the profiles file, harness blocks included; fills `{port}`, `{dir}` and `{file}` in arguments; finds a profile from search words. |
-| `runtime.ts` | Everything that looks at or changes the machine: `snapshot` (OS jobs, health, GPU, files on disk), `plan`, `serve`, `stopAll`, and the log command. The only file that runs another program or reads the disk for status; harness config files are `harness.ts`'s. |
+| `config.ts` | Finds, reads and validates the profiles file: engines, models, the profiles that pair them, and harness blocks; reads a profile written before `[models]` as carrying its own model; fills `{port}`, `{dir}` and `{file}` in arguments; finds profiles from search words (profile, engine and model ids, repo, file names). |
+| `runtime.ts` | Everything that looks at or changes the machine: `snapshot` (OS jobs, health, GPU, memory, files on disk and whether they fit), `plan`, `serve`, `stopAll`, and the log command. The only file that runs another program or reads the disk for status; harness config files are `harness.ts`'s. |
 | `template.ts` | `{name}` placeholders in config values: `names` lists the ones a template uses, `fill` replaces them. Used for a profile's arguments and a harness's entry; knows nothing about either. |
 | `harness.ts` | Putting an entry into a harness's JSON config file and taking it out: finding the file, filling the template, editing in place. Knows no particular harness, and nothing about systemd. |
 | `ui.ts` | Wording shared by both front ends: a profile's state word, its detail rows, the confirmation question, number formats. It formats a snapshot and looks nothing up itself. |
@@ -109,7 +113,7 @@ and `harness` use `template`.
 | `tui.tsx` | The dashboard, built with Ink (React for terminals). Polls `snapshot` every 2 seconds. |
 
 A profile's state has one vocabulary (`serving`, `loading`, `available`, `not downloaded`,
-`engine missing`, `crashed`), produced by `phase()` in `ui.ts` and used unchanged by the text
+`engine missing`, `won't fit`, `crashed`), produced by `phase()` in `ui.ts` and used unchanged by the text
 output, the dashboard and `--json`.
 
 One poll costs the supervisor query (`systemctl show` on Linux, one `launchctl print` per
@@ -154,14 +158,35 @@ dashboard leaves the server running and says so on exit.
   accident.
 - **No daemon of our own.** One would add a single fixed endpoint that swaps models from the
   `model` field of each request. It can be built on `plan` and `serve` if that becomes wanted.
+- **Engines and models are two lists; a profile is the pairing.** People choose from either
+  side ("I have this GGUF", "I want llama.cpp"), so `ls` searches engine and model ids as well as
+  the profile's, and stays one list of profiles. A model is files, not a family name: the GGUF and
+  the MLX weights of one model are two `[models]` rows. There is no separate pairing table, because
+  the arguments belong to the pairing and the profile already holds them. An engine that no
+  profile uses appears nowhere; init gives each engine it recommends a profile.
+- **A model with no `files` is the whole repo.** MLX and safetensors models are folders, not one
+  file. Such a folder counts as downloaded when it holds something besides `.cache` and `hf` left
+  no `.incomplete` file in it. A split GGUF lists every part in `files`, since checking only the
+  first would call a broken-off download complete.
+- **Fit blocks only the impossible.** `won't fit` means the files are bigger than RAM (plus VRAM
+  on Linux), which no engine setting can load. Over the GPU's share (75% of unified memory on a
+  Mac, Metal's default limit; the card's VRAM on Linux) is only marked tight in `show`. Only the
+  files' size is counted: the context's memory depends on layer and head counts in the GGUF and on
+  context settings inside each engine's own arguments, and a fixed guess would be wrong by about
+  4x between an 8B and a 70B model. llama.cpp, Ollama, Jan and LocalAI parse the GGUF for this,
+  and none of them refuses a load on its estimate either.
+- **No Ollama, LM Studio or Jan engines.** Each keeps its own model store and server, and decides
+  what is loaded: they are pickers like llmpick, and running one under it would fight it.
 
 ## Distribution
 
 A release is one self-contained executable per processor, built with `bun build --compile`, so
 a user needs neither Bun nor the source. Targets are `bun-linux-x64-baseline`,
-`bun-linux-arm64` and `bun-darwin-arm64`. `llmpick init` writes that starter for this machine: Apple Silicon gets Metal llama.cpp
-arguments, Linux gets `-ngl 999`. The recommended first profile is `qwen3-14b-q4`.
-Because the executable has no directory of its own to
+`bun-linux-arm64` and `bun-darwin-arm64`. `llmpick init` writes the starter for this OS. On Apple
+Silicon it has engines mlx-lm and llama.cpp and the profiles `qwen3-14b-mlx-4bit` (first, the one
+to try) and `qwen3-14b-q4` on Metal; it is `profiles.darwin.toml` swapped into the example file.
+On Linux it is `profiles.example.toml` as it stands: llama.cpp with `-ngl 999` and
+`qwen3-14b-q4`. Neither installs an engine. Because the executable has no directory of its own to
 keep files in, the profiles file lives in `~/.config/llmpick/`, and the starter profiles file
 and the agent guide are compiled in (`llmpick init`, `llmpick agents`). Pushing a new `version`
 in `package.json` to `main` makes the workflow tag and publish it; `install.sh` downloads the

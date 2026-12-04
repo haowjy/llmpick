@@ -6,10 +6,10 @@
 // state file: a server outlives the shell that started it, and status is
 // correct after a crash or a reboot.
 
-import { existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { type Config, type Harness, type ModelFile, type Profile, type Served, UserError } from "./config";
+import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir, totalmem } from "node:os";
+import { basename, join } from "node:path";
+import { type Config, type Harness, type Model, type ModelFile, type Profile, type Served, UserError, wholeRepo } from "./config";
 import { connect, connected, variables } from "./harness";
 
 const READY_TIMEOUT_SECONDS = 900;
@@ -57,7 +57,14 @@ export type ProfileStatus = {
   unit: Unit;
   healthy: boolean;
   bin: string | null; // resolved engine binary, null when not installed
-  files: (ModelFile & { size: number | null })[]; // size in bytes, null when the file is not there
+  /** The model's files, or for a whole repo its folder; size in bytes, null when not (fully) downloaded. */
+  files: (ModelFile & { size: number | null })[];
+  /**
+   * How the downloaded model compares with this machine's memory: `too big` for all of it (no
+   * engine setting can load it), `tight` for the GPU alone (may run partly on the CPU, or fail).
+   * Null until it is downloaded. Weights only: the context's memory is left to the margin.
+   */
+  fit: "fits" | "tight" | "too big" | null;
   vram: number | null; // MiB held by the unit's main process
   harnesses: Harness[]; // harnesses whose entry points at this profile now
 };
@@ -68,9 +75,13 @@ export type Gpu = {
   apps: { pid: number; used: number; name: string }[];
 };
 
+/** Bytes a model can be loaded into: `total` is RAM plus the card's VRAM; `gpu` is what the GPU alone holds (Metal's share of unified memory on a Mac), null when there is no GPU llmpick can see. */
+export type Memory = { total: number; gpu: number | null };
+
 export type Snapshot = {
   profiles: ProfileStatus[];
   gpu: Gpu | null;
+  memory: Memory;
   /** Harness configs `sync` could not bring in line, one line each. Empty from a plain `snapshot`. */
   problems: string[];
 };
@@ -218,23 +229,55 @@ function resolveBin(p: Profile): string | null {
   return e.bin.includes("/") ? (existsSync(e.bin) ? e.bin : null) : Bun.which(e.bin);
 }
 
+const MIB = 1024 * 1024;
+
+/**
+ * What a model takes on disk. A whole repo is its folder, counted only when it holds something
+ * and `hf` has no unfinished file in it, so a broken-off download is "not downloaded".
+ */
+function onDisk(m: Model): (ModelFile & { size: number | null })[] {
+  if (!wholeRepo(m)) return m.files.map((f) => ({ ...f, size: statSync(f.path, { throwIfNoEntry: false })?.size ?? null }));
+  const entries = existsSync(m.dir) ? readdirSync(m.dir, { recursive: true, withFileTypes: true }) : [];
+  const files = entries.filter((e) => e.isFile());
+  const inside = (e: (typeof files)[number]) => join(e.parentPath, e.name).slice(m.dir.length + 1);
+  const unfinished = files.some((e) => e.name.endsWith(".incomplete"));
+  const weights = files.filter((e) => !inside(e).startsWith(".cache/"));
+  const size = weights.reduce((sum, e) => sum + statSync(join(e.parentPath, e.name)).size, 0);
+  return [{ key: "files", name: `${basename(m.dir)}/`, path: m.dir, size: weights.length && !unfinished ? size : null }];
+}
+
+/** Metal lets the GPU wire about 75% of unified memory by default; llama.cpp maps the model file, so its size counts against that. */
+function memory(g: Gpu | null): Memory {
+  if (host() === "darwin") return { total: totalmem(), gpu: Math.round(totalmem() * 0.75) };
+  return { total: totalmem() + (g ? g.total * MIB : 0), gpu: g ? g.total * MIB : null };
+}
+
+function fit(files: { size: number | null }[], mem: Memory): ProfileStatus["fit"] {
+  if (files.some((f) => f.size === null)) return null;
+  const bytes = files.reduce((sum, f) => sum + f.size!, 0);
+  return bytes > mem.total ? "too big" : mem.gpu !== null && bytes > mem.gpu ? "tight" : "fits";
+}
+
 export async function snapshot(cfg: Config): Promise<Snapshot> {
   const [g, us] = await Promise.all([gpu(), units(cfg.profiles.map((p) => p.id))]);
+  const mem = memory(g);
   const profiles = await Promise.all(
     cfg.profiles.map(async (profile): Promise<ProfileStatus> => {
       const unit = us.get(profile.id)!;
+      const files = onDisk(profile.model);
       return {
         profile,
         unit,
         healthy: unit.state === "running" && (await healthy(profile)),
         bin: resolveBin(profile),
-        files: profile.files.map((f) => ({ ...f, size: statSync(f.path, { throwIfNoEntry: false })?.size ?? null })),
+        files,
+        fit: fit(files, mem),
         vram: g?.apps.find((a) => a.pid === unit.pid)?.used ?? null,
         harnesses: unit.state === "running" ? connected(cfg.harnesses, endpoint(profile)) : [],
       };
     }),
   );
-  return { profiles, gpu: g, problems: [] };
+  return { profiles, gpu: g, memory: mem, problems: [] };
 }
 
 export const endpoint = (p: Profile) => `http://127.0.0.1:${p.port}/v1`;
@@ -275,6 +318,9 @@ export async function sync(cfg: Config): Promise<Snapshot> {
 
 export const isLive = (s: ProfileStatus) => s.unit.state !== "stopped" && s.unit.state !== "failed";
 export const missing = (s: ProfileStatus) => s.files.filter((f) => f.size === null);
+/** Bytes of the model on disk; null until it is all downloaded. */
+export const need = (s: ProfileStatus) => (missing(s).length ? null : s.files.reduce((sum, f) => sum + f.size!, 0));
+export const huggingFace = (m: Model) => m.repo && `https://huggingface.co/${m.repo}`;
 export const live = (snap: Snapshot) => snap.profiles.filter(isLive);
 export const statusOf = (snap: Snapshot, p: Profile) => snap.profiles.find((s) => s.profile.id === p.id)!;
 
@@ -284,14 +330,30 @@ export type Plan =
   | { kind: "download"; command: string[] }
   | { kind: "go"; stops: string[] }; // ids serving now, stopped first; may be the profile itself
 
+/** The `hf` command that fetches what the profile's model is missing; null when nothing is missing or there is no repo. */
+export function fetchCommand(s: ProfileStatus): string[] | null {
+  const m = s.profile.model;
+  if (!missing(s).length || !m.repo) return null;
+  return ["hf", "download", m.repo, ...(wholeRepo(m) ? [] : missing(s).map((f) => f.name)), "--local-dir", m.dir];
+}
+
+/** Why the `hf` command cannot run here, or null when it can. */
+export const noHf = (m: Model) =>
+  Bun.which("hf") ? null : `hf is not installed (uv tool install huggingface_hub). ${huggingFace(m)}`;
+
 export function plan(snap: Snapshot, s: ProfileStatus): Plan {
   const p = s.profile;
+  const m = p.model;
   if (!s.bin) return { kind: "blocked", why: `${p.engine.name} is not installed (looked for ${p.engine.requires ?? p.engine.bin})` };
   if (missing(s).length) {
-    const names = missing(s).map((f) => f.name);
-    return p.repo
-      ? { kind: "download", command: ["hf", "download", p.repo, ...names, "--local-dir", p.dir] }
-      : { kind: "blocked", why: `${names.join(", ")} missing from ${p.dir}, and the profile has no repo to download from` };
+    const command = fetchCommand(s);
+    return command
+      ? { kind: "download", command }
+      : { kind: "blocked", why: `${missing(s).map((f) => f.name).join(", ")} missing from ${m.dir}, and model ${m.id} has no repo to download from` };
+  }
+  if (s.fit === "too big") {
+    const gb = (b: number) => `${(b / 1e9).toFixed(1)} GB`;
+    return { kind: "blocked", why: `model ${m.id} is ${gb(need(s)!)}, more than this machine's ${gb(snap.memory.total)} of memory` };
   }
   return { kind: "go", stops: live(snap).map((x) => x.profile.id) };
 }
@@ -302,6 +364,8 @@ async function stopOne(id: string): Promise<void> {
     return;
   }
   await run(["launchctl", "bootout", `${launchDomain()}/${jobLabel(id)}`]);
+  // bootout returns while the server is still shutting down; systemctl stop waits, so wait here too, or the next start finds the port taken.
+  for (let tries = 0; tries < 300 && (await darwinUnit(id)).state === "running"; tries++) await Bun.sleep(100);
   try {
     unlinkSync(plistPath(id));
   } catch {

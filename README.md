@@ -3,7 +3,8 @@
 Choose which local model is served on your machine, and see and stop what is serving.
 
 llmpick is a small controller for local inference servers such as llama.cpp's `llama-server`.
-You describe your engines and models once in a TOML file. llmpick starts one as a systemd user
+You describe your engines, your models and which engine serves which model (a profile) once in
+a TOML file. llmpick starts one profile as a systemd user
 service on Linux, or a launchd job on macOS, shows what is running and where its memory is, and
 swaps to another when you ask.
 
@@ -40,7 +41,7 @@ swaps to another when you ask.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/haowjy/llmpick/main/install.sh | sh
-llmpick init        # writes ~/.config/llmpick/profiles.toml (llama.cpp + qwen3-14b-q4; Metal on Mac, -ngl on Linux)
+llmpick init        # writes ~/.config/llmpick/profiles.toml for this OS: mlx-lm then llama.cpp on a Mac, llama.cpp on Linux
 ```
 
 The installer downloads one self-contained executable for your processor (Linux x86-64 or
@@ -117,8 +118,8 @@ llmpick stop                stop what is serving
 llmpick start <profile>     serve it; stops whatever llmpick is serving first
 llmpick restart             stop and start what is serving
 llmpick logs [profile]      server output; -f to follow, -n N for N lines
-llmpick ls [terms]          all profiles, or those matching the terms
-llmpick show <profile>      one profile in full: files, speeds, command
+llmpick ls [terms]          all profiles, or those matching the terms (a model, an engine)
+llmpick show <profile>      one profile in full: files, memory, speeds, command
 llmpick download <profile>  fetch the profile's missing model files
 llmpick init                write a starter profiles file to edit
 llmpick agents              print the guide for coding agents
@@ -130,25 +131,34 @@ Quitting the dashboard leaves the server running; `llmpick stop` stops it.
 
 ## Add an engine or a model
 
-Edit `~/.config/llmpick/profiles.toml`. The comment at the top of the file lists every field. In short:
+Edit `~/.config/llmpick/profiles.toml`. The comment at the top of the file lists every field. In
+short, an engine is a program, a model is files on disk, and a profile pairs them:
 
 ```toml
 [engines.llamacpp]
 name = "llama.cpp"
-version = "b0000"
 bin = "llama-server"
+
+[models."qwen3-14b-q4"]
+dir = "~/models"
+repo = "Qwen/Qwen3-14B-GGUF"
+files = { weights = "Qwen3-14B-Q4_K_M.gguf" }   # leave out for a whole repo, as MLX models are
 
 [profiles."qwen3-14b-q4"]
 engine = "llamacpp"
+model = "qwen3-14b-q4"
 port = 18080
-dir = "~/models"
-repo = "Qwen/Qwen3-14B-GGUF"
-files = { weights = "Qwen3-14B-Q4_K_M.gguf" }
 args = ["-m", "{weights}", "-c", "32768", "--host", "127.0.0.1", "--port", "{port}"]
 ```
 
-Then `llmpick show my-model` to check it, `llmpick download my-model` to fetch the files, and
-`llmpick start my-model`.
+Then `llmpick show qwen3-14b-q4` to check it, `llmpick download qwen3-14b-q4` to fetch the
+files, and `llmpick start qwen3-14b-q4`. `llmpick ls qwen3-14b` lists every engine set up for that
+model, and `llmpick ls llamacpp` every model on that engine. A profile file written before
+`[models]` existed, with `dir`, `repo` and `files` on the profile, still works.
+
+A model bigger than the machine's memory (RAM, plus VRAM on Linux) is `won't fit` and does not
+start. One that fits the machine but not the GPU's share is marked tight in `show`: it may run
+partly on the CPU, or fail to load. The check uses the files' size only, not the context.
 
 Only facts that cannot be checked go in the file. Whether an engine is installed, files are
 downloaded, or a profile is serving is worked out on every run.
@@ -168,7 +178,7 @@ Reporting a problem and changing the code are covered in [CONTRIBUTING.md](CONTR
 ## Limits
 
 - Linux (systemd) and macOS Apple Silicon (launchd). No Intel Mac build yet.
-- Downloads come from Hugging Face only. Put files from elsewhere in the profile's `dir` yourself.
+- Downloads come from Hugging Face only. Put files from elsewhere in the model's `dir` yourself.
 - There are no automated tests yet.
 
 ## License

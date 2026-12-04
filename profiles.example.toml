@@ -24,28 +24,42 @@
 #   health = "..."     optional: the path that answers once the server can
 #                      take requests. Default "/health".
 #
-# ADD A MODEL (a profile: an engine, the files it loads, and a port):
+# ADD A MODEL (weights on disk, and where to download them):
 #
-#   [profiles."<id>"]  letters, digits, . _ - only
-#                      Name it <model>-<quant>, such as qwen3.5-9b-q8: the model
-#                      first, the quant last, and no engine (it has its own field).
-#                      Rename a profile only while it is stopped.
-#   engine = "<engine id>"
-#   port = 18080       profiles may share a port; one serves at a time
-#   dir = "..."        folder the files live in
+#   [models."<id>"]    letters, digits, . _ - only. Name it <model>-<quant>,
+#                      such as qwen3.5-9b-q8. The same model in another format
+#                      (GGUF, MLX) is another model: they are different files.
+#   dir = "..."        the folder its files are in
 #   repo = "..."       Hugging Face repo, for `llmpick download`; omit if the
 #                      engine fetches its own files
-#   files = { weights = "file.gguf", ... }   names on the left are free
-#   args = [...]       the engine's arguments, one item each. {port} and {dir}
-#                      are replaced with the values above, and {<name>} with
-#                      the full path of that entry in files.
+#   files = { weights = "file.gguf", ... }   names on the left are free. A
+#                      split GGUF lists every part. Leave `files` out to mean
+#                      the whole repo, downloaded into `dir` (MLX models).
+#
+# ADD A PROFILE (one thing to serve: an engine, a model, a port):
+#
+#   [profiles."<id>"]  letters, digits, . _ - only. Usually the model's id, or
+#                      <model>-<engine> when one model has several engines.
+#                      Rename a profile only while it is stopped. Profiles are
+#                      listed in this file's order, so put the one to try first.
+#   engine = "<engine id>"
+#   model = "<model id>"
+#   port = 18080       profiles may share a port; one serves at a time
+#   args = [...]       the engine's arguments, one item each. {port} is the
+#                      port above, {dir} the model's folder, and {<name>} the
+#                      full path of that entry in the model's files.
 #   context, note, published, local          optional, display only. Speeds are
 #                      tok/s at 3K / 32K / 100K prompt tokens unless they say
 #                      otherwise; local is what was measured on this machine.
 #
-# Then check it: `llmpick show <id>` prints the resolved command and marks each
-# file present or missing, and reports a mistake in this file as an error.
-# `llmpick download <id>` fetches missing files.
+# A profile written before [models] existed keeps dir, repo and files itself;
+# that still works.
+#
+# Then check it: `llmpick show <id>` prints the resolved command, marks each
+# file present or missing, and compares the model's size with this machine's
+# memory; it reports a mistake in this file as an error. `llmpick ls <words>`
+# finds profiles by model or engine. `llmpick download <id>` fetches missing
+# files.
 
 [engines.llamacpp]
 name = "llama.cpp"
@@ -53,15 +67,18 @@ version = "b0000"
 version_command = ["llama-server", "--version"]
 bin = "llama-server"
 
-# Linux + NVIDIA starter. `llmpick init` on Apple Silicon writes the Metal variant instead.
-[profiles."qwen3-14b-q4"]
-engine = "llamacpp"
-port = 18080
-context = "32K"
-note = "One model at a time. Fits a 16 GB card; -ngl 999 offloads every layer."
+# Linux + NVIDIA starter. `llmpick init` on Apple Silicon writes the Mac one instead.
+[models."qwen3-14b-q4"]
 dir = "~/models"
 repo = "Qwen/Qwen3-14B-GGUF"
 files = { weights = "Qwen3-14B-Q4_K_M.gguf" }
+
+[profiles."qwen3-14b-q4"]
+engine = "llamacpp"
+model = "qwen3-14b-q4"
+port = 18080
+context = "32K"
+note = "Fits a 16 GB card; -ngl 999 offloads every layer."
 args = ["-m", "{weights}", "-c", "32768", "-ngl", "999", "--host", "127.0.0.1", "--port", "{port}"]
 
 # HARNESSES: coding agents whose own config llmpick keeps pointed at whatever

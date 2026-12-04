@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { Box, Text, render, useApp, useInput, useWindowSize } from "ink";
 import Spinner from "ink-spinner";
 import { type Config, search } from "./config";
-import { type ProfileStatus, type Snapshot, attach, endpoint, isLive, live, logCommand, missing, plan, serve, snapshot, stopAll, sync } from "./runtime";
+import { type ProfileStatus, type Snapshot, attach, endpoint, huggingFace, isLive, live, logCommand, missing, noHf, plan, serve, snapshot, stopAll, sync } from "./runtime";
 import { COLUMNS, ago, detail, dim, engineLabel, harnessLine, memoryLine, mib, pad, phase, speed, stopQuestion, visible } from "./ui";
 
 type Flash = { text: string; error: boolean };
@@ -125,8 +125,10 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     if (todo.kind === "blocked") return say(`Cannot start ${p.id}: ${todo.why}`, true);
     if (todo.kind === "download") {
       const cmd = todo.command;
+      const cannot = noHf(p.model);
+      if (cannot) return say(cannot, true);
       return setAsk({
-        text: `${p.id} is not downloaded. Fetch ${missing(s).length} file${missing(s).length > 1 ? "s" : ""} from ${p.repo}?`,
+        text: `${p.id} is not downloaded. Fetch ${p.model.files.length ? `${missing(s).length} file${missing(s).length > 1 ? "s" : ""}` : "the repo"} from ${huggingFace(p.model)}?`,
         yes: async () => {
           const code = await handOff(cmd, `$ ${cmd.join(" ")}`, true);
           say(code === 0 ? `Downloaded ${p.id}. Enter starts it.` : `Download failed (exit ${code}).`, code !== 0);
@@ -236,7 +238,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
 
       {detailOpen && cur ? (
         <Panel title={cur.profile.id} clip>
-          {detail(cur).map(([k, v]) => (
+          {detail(cur, snap).map(([k, v]) => (
             <Box key={k} flexShrink={0}>
               <Box width={10} flexShrink={0}><Text dimColor>{k}</Text></Box>
               <Text wrap="wrap">{v}</Text>

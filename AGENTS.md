@@ -15,7 +15,8 @@ the repository, <https://github.com/haowjy/llmpick>: `.context/CONTEXT.md` and
 | see what is serving and get its address | `llmpick status --json` |
 | use the serving model from pi or opencode | pick the model `llmpick/local` |
 | list what could be served | `llmpick ls --json` |
-| inspect one profile's files and command | `llmpick show <profile>` |
+| inspect one profile's files, memory and command | `llmpick show <profile>` |
+| find profiles for a model, or for an engine | `llmpick ls <model or engine>` |
 | serve a profile | `llmpick start <profile>` |
 | stop serving | `llmpick stop` |
 | read the server's output | `llmpick logs [profile] -n 100` |
@@ -63,7 +64,7 @@ port.
 
 ```json
 {
-  "serving": [{ "id": "…", "engine": "…", "state": "serving", "endpoint": "http://127.0.0.1:8080/v1",
+  "serving": [{ "id": "…", "engine": "…", "model": "…", "state": "serving", "endpoint": "http://127.0.0.1:8080/v1",
                 "pid": 1234, "since": 1795641495, "vram_mib": 21296, "harnesses": [{ "name": "pi", "model": "llmpick/local" }] }],
   "crashed": ["…"],
   "gpu": { "used": 21710, "total": 24576, "apps": [{ "pid": 1234, "used": 21296, "name": "…" }] },
@@ -83,7 +84,8 @@ port.
 - `gpu.apps` includes programs llmpick did not start. A large entry that is not in `serving`
   means the card is in use by something else.
 
-`llmpick ls --json` is a list of the same per-profile objects, one for every profile. Without
+`llmpick ls --json` is a list of the same per-profile objects, one for every profile; `model`
+is the id of the model the profile serves, and several profiles may share it. Without
 `--json`, `ls` prints a line of column labels first; parse the JSON, not the text. `state`
 is the same word the text output and the dashboard show:
 
@@ -93,7 +95,8 @@ is the same word the text output and the dashboard show:
 | `loading` | Running but not answering yet. Wait. |
 | `starting`, `stopping` | systemd is launching or ending it. |
 | `available` | Not running; `llmpick start` would work. |
-| `not downloaded` | Model files are missing; `llmpick download` fetches them. |
+| `not downloaded` | Model files are missing; `llmpick download` fetches them, and `show` names the Hugging Face page. |
+| `won't fit` | The model is bigger than this machine's memory. It cannot be started. |
 | `engine missing` | Its engine is not installed; `llmpick show` names what was looked for. |
 | `crashed` | Its last run exited with an error. It can be started again. |
 
@@ -105,6 +108,8 @@ after loading it and is not a problem.
 
 ## Add an engine, a model or a harness
 
-Edit `~/.config/llmpick/profiles.toml` (`llmpick init` writes a starter one). The comment at its
-top lists every field, and the comment above the harness blocks explains those. Check the
+Edit `~/.config/llmpick/profiles.toml` (`llmpick init` writes a starter one). Engines
+(`[engines.<id>]`, programs) and models (`[models.<id>]`, files and the repo they come from) are
+listed once each; a profile (`[profiles.<id>]`) pairs one engine with one model, a port and
+arguments. The comment at its top lists every field, and the comment above the harness blocks explains those. Check the
 result with `llmpick show <id>`, which reports mistakes in the file.
