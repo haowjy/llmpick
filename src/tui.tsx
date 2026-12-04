@@ -1,5 +1,5 @@
 // The dashboard: what is serving on top, the profiles below, one key per action.
-// The profiles are listed under their model or under their engine (tab switches), so a writer
+// The profiles are listed under their model or under their engine (tab switches), so a user
 // picks a model then one of its engines, or an engine then one of its models.
 // The list and one profile's details share the same place; i switches between them.
 // Lines put what matters first, so a narrow terminal cuts the least important text.
@@ -8,13 +8,14 @@ import { useEffect, useRef, useState } from "react";
 import { Box, Text, render, useApp, useInput, useWindowSize } from "ink";
 import Spinner from "ink-spinner";
 import { type Config, search } from "./config";
-import { type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, attach, endpoint, huggingFace, isLive, live, logCommand, missing, noHf, plan, serve, snapshot, stopAll, sync } from "./runtime";
-import { ago, detail, dim, engineLabel, gb, harnessLine, memoryLine, mib, pad, phase, speed, stopQuestion, visible } from "./ui";
+import { type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, attach, endpoint, isLive, live, logCommand, missing, noHf, plan, serve, snapshot, stopAll, sync } from "./runtime";
+import { COLUMNS, ago, detail, dim, engineLabel, engineTitle, gb, harnessLine, memoryLine, mib, pad, phase, speed, stopQuestion, visible } from "./ui";
 
 type Flash = { text: string; error: boolean };
 type View = "model" | "engine";
 /** A heading names a model or an engine; the pairings under it are the rows the cursor moves over. */
 type Group = { key: string; title: string; state: string; faint: boolean; rows: ProfileStatus[] };
+type Line = { kind: "group"; group: Group } | { kind: "row"; status: ProfileStatus };
 type Ask = { text: string; yes: () => void };
 
 /** A bordered region. One that may `clip` gives up its last rows when the terminal is too short. */
@@ -30,15 +31,17 @@ function Panel(props: { title: string; right?: string; color?: string; clip?: bo
   );
 }
 
-/** How full the memory models load into is (the card, or a Mac's unified memory), and how much of that is not llmpick's. Sheds its parts as the terminal narrows. */
+/** How full the memory models load into is (the card, or a Mac's unified memory). Sheds its parts as the terminal narrows. */
 function GpuMeter({ gpu, mine, room }: { gpu: Snapshot["gpu"]; mine: number; room: number }) {
   if (!gpu) return <Text dimColor>no GPU reading</Text>;
   const label = gpu.kind === "unified" ? "memory" : "GPU";
   const cells = room >= 70 ? 16 : 8;
-  const full = Math.round((gpu.used / gpu.total) * cells);
+  const full = Math.max(0, Math.min(cells, Math.round((gpu.used / gpu.total) * cells)));
+  // Dedicated VRAM held by other programs warns that the card is busy; on unified memory every program shares it.
+  const other = gpu.kind === "vram" && room >= 96 && gpu.used - mine >= 100 ? `${mib(gpu.used - mine)} used by other programs   ` : "";
   return (
     <Text wrap="truncate-end">
-      <Text dimColor>{room >= 96 && gpu.used > mine ? `${mib(gpu.used - mine)} used by other programs   ` : ""}{label} </Text>
+      <Text dimColor>{other}{label} </Text>
       {room >= 44 ? <Text color={gpu.used / gpu.total > 0.9 ? "yellow" : "green"}>{"█".repeat(full)}</Text> : null}
       {room >= 44 ? <Text dimColor>{"░".repeat(cells - full)} </Text> : null}
       <Text>{mib(gpu.used)} of {mib(gpu.total)}</Text>
@@ -47,11 +50,12 @@ function GpuMeter({ gpu, mine, room }: { gpu: Snapshot["gpu"]; mine: number; roo
 }
 
 /** A key hint. Every hint keeps its place; one that does nothing right now is dimmed. */
-function Key({ k, what, off }: { k: string; what: string; off?: boolean }) {
+function Key({ k, what, off, last }: { k: string; what: string; off?: boolean; last?: boolean }) {
   return (
     <Text dimColor={off}>
       <Text bold={!off}>{k}</Text>
-      <Text dimColor>{`\u00a0${what}`}</Text>{"   "}
+      <Text dimColor>{`\u00a0${what}`}</Text>
+      {last ? "" : "  "}
     </Text>
   );
 }
@@ -71,7 +75,7 @@ function groups(snap: Snapshot, view: View, matches: Set<string>, filtered: bool
       ? snap.models.map((m) => ({ key: m.model.id, title: m.model.id, ...modelState(m), rows: snap.profiles.filter((s) => s.profile.model === m.model) }))
       : snap.engines.map((e: EngineStatus) => ({
           key: e.engine.id,
-          title: `${e.engine.name} ${e.engine.version}`.trim(),
+          title: engineTitle(e.engine),
           state: e.bin ? "" : `not installed (${e.engine.requires ?? e.engine.bin})`,
           faint: !e.bin,
           rows: snap.profiles.filter((s) => s.profile.engine === e.engine),
@@ -87,12 +91,14 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const [filter, setFilter] = useState("");
   const [filtering, setFiltering] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [detailScroll, setDetailScroll] = useState(0);
   const [view, setView] = useState<View>("model");
   const [flash, setFlash] = useState<Flash | null>(first.problems.length ? { text: `Harness not updated: ${first.problems[0]}`, error: true } : null);
   const [ask, setAsk] = useState<Ask | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const working = useRef(false);
   const away = useRef(false);
+  const listScroll = useRef(0);
 
   const refresh = async () => {
     if (away.current) return;
@@ -109,7 +115,9 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const list = grouped.flatMap((g) => g.rows); // in the order shown, for the cursor
   const cur: ProfileStatus | undefined = list.find((s) => s.profile.id === selected) ?? list[0];
   const serving = live(snap);
+  const crashed = snap.profiles.filter((s) => s.unit.state === "failed");
   const todo = cur && plan(snap, cur);
+  const detailRows = detailOpen && cur ? detail(cur, snap) : [];
 
   const say = (text: string, error = false) => setFlash({ text: text.split("\n")[0], error });
   /** How an action ended: its message, or the harness config that could not follow it. The panels already show that it worked. */
@@ -152,14 +160,15 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   /** Enter and r: serve the profile, after whatever that takes first. */
   function start(s: ProfileStatus) {
     const p = s.profile;
-    const todo = plan(snap, s);
-    if (todo.kind === "blocked") return say(`Cannot start ${p.id}: ${todo.why}`, true);
-    if (todo.kind === "download") {
-      const cmd = todo.command;
+    const planResult = plan(snap, s);
+    if (planResult.kind === "blocked") return say(`Cannot start ${p.id}: ${planResult.why}`, true);
+    if (planResult.kind === "download") {
+      const cmd = planResult.command;
       const cannot = noHf(p.model);
       if (cannot) return say(cannot, true);
+      const what = p.model.files.length ? `${missing(s).length} file${missing(s).length > 1 ? "s" : ""}` : "repo";
       return setAsk({
-        text: `${p.id} is not downloaded. Fetch ${p.model.files.length ? `${missing(s).length} file${missing(s).length > 1 ? "s" : ""}` : "the repo"} from ${huggingFace(p.model)}?`,
+        text: `Download ${p.model.id} (${what} from ${p.model.repo})?`,
         yes: async () => {
           const code = await handOff(cmd, `$ ${cmd.join(" ")}`, true);
           say(code === 0 ? `Downloaded ${p.id}. Enter starts it.` : `Download failed (exit ${code}).`, code !== 0);
@@ -168,10 +177,10 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     }
     const go = () =>
       act(`starting ${p.id}`, async () => {
-        const problems = await serve(cfg, p, (stage, detail) => setBusy(detail ? `${stage} · ${detail}` : stage));
+        const problems = await serve(cfg, p, (stage, info) => setBusy(info ? `${stage} · ${info}` : stage));
         return ended(`${p.id} is ready at ${endpoint(s.profile)}.`, problems);
       });
-    const question = stopQuestion(p.id, todo.stops);
+    const question = stopQuestion(p.id, planResult.stops);
     if (question) setAsk({ text: question, yes: go });
     else go();
   }
@@ -187,6 +196,10 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   }
 
   function move(by: number) {
+    if (detailOpen) {
+      setDetailScroll((n) => Math.max(0, Math.min(Math.max(0, detailRows.length - 1), n + by)));
+      return;
+    }
     if (!list.length) return;
     // From the previous value, so two arrow presses in one tick both count.
     setSelected((was) => {
@@ -215,8 +228,8 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     if (key.escape) return detailOpen ? setDetailOpen(false) : setFilter("");
     if (input === "q") return exit();
     if (input === "/") return (setDetailOpen(false), setFiltering(true));
-    if (input === "i") return setDetailOpen(!detailOpen);
-    if (key.tab) return setView(view === "model" ? "engine" : "model");
+    if (input === "i" && (cur || detailOpen)) return (setDetailScroll(0), setDetailOpen(!detailOpen));
+    if (key.tab && !detailOpen) return setView(view === "model" ? "engine" : "model");
     if (working.current) return;
     if (key.return && cur) return start(cur);
     if (input === "s") return stopServing();
@@ -225,12 +238,47 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   });
 
   const width = Math.min(columns, 120);
-  // Under a model a row names the engine; under an engine, the model. Then the speed, then the
-  // profile's id when it is not the model's, so a narrow terminal cuts the least important first.
+  const servingColor = !serving.length ? undefined : serving.every((s) => s.healthy) ? "green" : "yellow";
+
+  // Under a model a row names the engine; under an engine, the model. Then the state word, then
+  // speed, then the profile id when it differs from the model's, so a narrow terminal cuts the least important first.
+  const primaryCol = view === "model" ? COLUMNS.engine : COLUMNS.model;
   const rowName = (s: ProfileStatus) => (view === "model" ? s.profile.engine.name : s.profile.model.id);
-  const nameW = Math.max(0, ...list.map((s) => visible(rowName(s))));
-  const speedW = Math.max(0, ...list.map((s) => visible(speed(s))));
-  const startable = !!cur && !isLive(cur) && todo?.kind !== "blocked";
+  const nameW = Math.max(primaryCol.length, ...list.map((s) => visible(rowName(s))));
+  const stateW = Math.max(COLUMNS.state.length, ...list.map((s) => visible(phase(s).label)));
+  const speedW = list.some((s) => speed(s)) ? Math.max(COLUMNS.speed.length, ...list.map((s) => visible(speed(s)))) : 0;
+  const hasProfileCol = list.some((s) => s.profile.id !== s.profile.model.id);
+
+  // Keep the selected row (and its group heading) inside the terminal height on short screens.
+  const lines: Line[] = grouped.flatMap((group) => [
+    { kind: "group" as const, group },
+    ...group.rows.map((status) => ({ kind: "row" as const, status })),
+  ]);
+  const keyLines = width >= 96 ? 1 : 2;
+  const chrome = 1 + 6 + 3 + (list.length ? 1 : 0) + 1 + keyLines;
+  const listBudget = Math.max(3, rows - chrome);
+  let scrollStart = 0;
+  if (lines.length > listBudget) {
+    const curIdx = lines.findIndex((l) => l.kind === "row" && l.status === cur);
+    const wantTop = curIdx > 0 && lines[curIdx - 1].kind === "group" ? curIdx - 1 : Math.max(0, curIdx);
+    scrollStart = listScroll.current;
+    if (wantTop < scrollStart) scrollStart = wantTop;
+    else if (curIdx >= scrollStart + listBudget) scrollStart = curIdx - listBudget + 1;
+    scrollStart = Math.max(0, Math.min(scrollStart, lines.length - listBudget));
+  }
+  listScroll.current = scrollStart;
+  const visibleLines = lines.slice(scrollStart, scrollStart + listBudget);
+  const scrolled = lines.length > listBudget;
+  const scrollHint = scrolled ? `${scrollStart > 0 ? "↑" : ""}${scrollStart + listBudget < lines.length ? "↓" : ""}` : "";
+
+  const modal = !!ask || filtering;
+  const enterWhat = todo?.kind === "download" ? "download" : cur && isLive(cur) ? "restart" : "start";
+  const enterable = !!cur && todo?.kind !== "blocked";
+  const listRight = filtering
+    ? `/${filter}▏`
+    : filter
+      ? `/${filter}  esc: clear`
+      : `${scrollHint ? `${scrollHint}  ` : ""}tab: by ${view === "model" ? "engine" : "model"}`;
 
   return (
     <Box flexDirection="column" width={width} height={rows}>
@@ -239,78 +287,116 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
         <GpuMeter gpu={snap.gpu} mine={serving.reduce((sum, s) => sum + (s.vram ?? (snap.gpu?.kind === "unified" ? (s.unit.ram ?? 0) / 2 ** 20 : 0)), 0)} room={width} />
       </Box>
 
-      <Panel title="Serving" color={serving.length ? "green" : undefined}>
+      <Panel title="Serving" color={servingColor}>
         {/* Three lines whether or not anything is serving, so the list below never moves. */}
         <Box flexDirection="column" minHeight={3}>
-          {!serving.length ? <Text dimColor>Nothing is serving.</Text> : null}
+          {!serving.length ? (
+            <>
+              <Text dimColor>Nothing is serving.</Text>
+              {crashed.length ? (
+                <Text wrap="truncate-end">
+                  {phase(crashed[0]).dot} <Text bold>{crashed[0].profile.id}</Text>{"  "}{phase(crashed[0]).label}
+                  {crashed.length > 1 ? <Text dimColor>{`  +${crashed.length - 1} more`}</Text> : null}
+                </Text>
+              ) : null}
+            </>
+          ) : null}
           {serving.map((s) => (
             <Box key={s.profile.id} flexDirection="column">
               <Text wrap="truncate-end">
                 {phase(s).dot} <Text bold>{s.profile.id}</Text>{"   "}{phase(s).label}
                 <Text dimColor>{s.unit.since ? ` for ${ago(s.unit.since)}` : ""}{"   "}{engineLabel(s)}</Text>
               </Text>
-              <Text wrap="truncate-end">{"  "}{endpoint(s.profile)}{"   "}{harnessLine(s)}</Text>
-              <Text wrap="truncate-end">{"  "}{memoryLine(s)}</Text>
+              <Text wrap="truncate-end">{"  "}{endpoint(s.profile)}{harnessLine(s) ? `   ${harnessLine(s)}` : ""}</Text>
+              <Text wrap="truncate-end">{"  "}{memoryLine(s, snap.gpu)}</Text>
             </Box>
           ))}
         </Box>
       </Panel>
 
       {detailOpen && cur ? (
-        <Panel title={cur.profile.id} clip>
-          {detail(cur, snap).map(([k, v]) => (
-            <Box key={k} flexShrink={0}>
+        <Panel title={cur.profile.id} right={detailScroll > 0 ? "↑  esc: back" : "esc: back"} clip>
+          {detailRows.slice(detailScroll).map(([k, v], idx) => (
+            <Box key={`${k}-${idx}`} flexShrink={0}>
               <Box width={10} flexShrink={0}><Text dimColor>{k}</Text></Box>
               <Text wrap="wrap">{v}</Text>
             </Box>
           ))}
         </Panel>
       ) : (
-        <Panel title={view === "model" ? "Models" : "Engines"} right={filtering ? `/${filter}▏` : filter ? `/${filter}` : `tab: by ${view === "model" ? "engine" : "model"}`}>
-          {!grouped.length ? <Text dimColor>Nothing matches.</Text> : null}
-          {grouped.map((g) => (
-            <Box key={g.key} flexDirection="column" flexShrink={0}>
-              <Text wrap="truncate-end" dimColor={g.faint}>
-                <Text bold>{g.title}</Text>
-                <Text dimColor>{g.state ? `   ${g.state}` : ""}{g.rows.length ? "" : `   no ${view === "model" ? "engine" : "model"} set up`}</Text>
+        <Panel title={view === "model" ? "Models" : "Engines"} right={listRight} clip>
+          {!grouped.length ? (
+            <Text dimColor>{filter ? `No profiles match "${filter}". Press esc to clear.` : "Nothing configured."}</Text>
+          ) : null}
+          {list.length ? (
+            <Text dimColor wrap="truncate-end">
+              {"    "}
+              {pad(primaryCol, nameW)}
+              {"  "}
+              {pad(COLUMNS.state, stateW)}
+              {speedW ? `  ${pad(COLUMNS.speed, speedW)}` : ""}
+              {hasProfileCol ? `  ${COLUMNS.id}` : ""}
+            </Text>
+          ) : null}
+          {visibleLines.map((line) => {
+            if (line.kind === "group") {
+              const g = line.group;
+              return (
+                <Text key={`g:${g.key}`} wrap="truncate-end" dimColor={g.faint}>
+                  <Text bold>{g.title}</Text>
+                  <Text dimColor>{g.state ? `  ${g.state}` : ""}{g.rows.length ? "" : `  no ${view === "model" ? "engine" : "model"} set up`}</Text>
+                </Text>
+              );
+            }
+            const s = line.status;
+            const on = s === cur;
+            const ph = phase(s);
+            const id = s.profile.id === s.profile.model.id ? "" : s.profile.id;
+            return (
+              <Text key={`r:${s.profile.id}`} wrap="truncate-end">
+                <Text color="cyan">{on ? "❯" : " "}</Text> {ph.dot}{" "}
+                <Text bold={on} dimColor={ph.faint && !on}>{pad(rowName(s), nameW)}</Text>
+                {"  "}
+                {pad(ph.label, stateW)}
+                {speedW ? `  ${pad(speed(s), speedW)}` : ""}
+                {id ? <Text dimColor>{`  ${id}`}</Text> : ""}
               </Text>
-              {g.rows.map((s) => {
-                const on = s === cur;
-                const id = s.profile.id === s.profile.model.id ? "" : s.profile.id;
-                return (
-                  <Text key={s.profile.id} wrap="truncate-end" dimColor={phase(s).faint}>
-                    <Text color="cyan">{on ? "❯" : " "}</Text> {phase(s).dot} <Text bold={on}>{pad(rowName(s), nameW)}</Text>
-                    {speedW ? `   ${pad(speed(s), speedW)}` : ""}
-                    <Text dimColor>{id ? `   ${id}` : ""}</Text>
-                  </Text>
-                );
-              })}
-            </Box>
-          ))}
+            );
+          })}
         </Panel>
       )}
 
       <Box flexGrow={1} />
-      <Box paddingX={2} height={1} flexShrink={0}>
+      <Box paddingX={2} minHeight={1} flexShrink={0}>
         {ask ? (
-          <Text wrap="truncate-end"><Text color="yellow" bold>{ask.text}</Text>{"   "}<Text bold>y</Text> yes{"   "}<Text bold>n</Text> no</Text>
+          <Box justifyContent="space-between" width="100%">
+            <Text color="yellow" bold wrap="wrap">{ask.text}</Text>
+            <Box flexShrink={0} marginLeft={2}>
+              <Text><Text bold>y</Text> yes  <Text bold>n</Text> no</Text>
+            </Box>
+          </Box>
+        ) : filtering ? (
+          <Text>
+            filter: <Text bold>/{filter}▏</Text>
+            <Text dimColor>  enter done  esc clear</Text>
+          </Text>
         ) : busy ? (
           <Text wrap="truncate-end"><Spinner type="dots" /> {busy}</Text>
         ) : flash ? (
-          <Text color={flash.error ? "red" : "green"} wrap="truncate-end">{flash.text}</Text>
+          <Text color={flash.error ? "red" : "green"} wrap="wrap">{flash.text}</Text>
         ) : null}
       </Box>
       <Box paddingX={2} flexShrink={0}>
         <Text wrap="wrap">
-          <Key k="↑↓" what="move" />
-          <Key k="enter" what="start" off={!startable} />
-          <Key k="s" what="stop" off={!serving.length} />
-          <Key k="r" what="restart" off={!serving.length} />
-          <Key k="l" what="logs" />
-          <Key k="i" what={detailOpen ? "list" : "details"} />
-          <Key k="tab" what={view === "model" ? "by engine" : "by model"} off={detailOpen} />
-          <Key k="/" what="filter" />
-          <Key k="q" what="quit" />
+          <Key k="↑↓" what={detailOpen ? "scroll" : "move"} off={modal || (!detailOpen && list.length <= 1)} />
+          <Key k="enter" what={enterWhat} off={modal || !enterable} />
+          <Key k="s" what="stop" off={modal || !serving.length} />
+          <Key k="r" what="restart" off={modal || !serving.length} />
+          <Key k="l" what="logs" off={modal || !cur} />
+          <Key k="i" what={detailOpen ? "list" : "details"} off={modal || (!cur && !detailOpen)} />
+          <Key k="tab" what={view === "model" ? "engines" : "models"} off={modal || detailOpen} />
+          <Key k="/" what="filter" off={modal} />
+          <Key k="q" what="quit" off={modal} last />
         </Text>
       </Box>
     </Box>

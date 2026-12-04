@@ -66,7 +66,7 @@ function printStatus(snap: Snapshot, json: boolean) {
     if (harnessLine(s)) console.log(`  model     ${harnessLine(s)}`);
     console.log(`  engine    ${engineLabel(s)}`);
     console.log(`  process   pid ${s.unit.pid}`);
-    console.log(`  memory    ${memoryLine(s)}`);
+    console.log(`  memory    ${memoryLine(s, snap.gpu)}`);
     console.log(`  stop      llmpick stop        ${dim("logs: llmpick logs -f")}`);
   }
   for (const s of crashed) console.log(`${phase(s).dot} ${bold(s.profile.id)}  ${phase(s).label}  ${dim(`see: llmpick logs ${s.profile.id}`)}`);

@@ -127,28 +127,33 @@ running profile, and a read of each harness config file.
 People open it for four things, most often first: see what is serving and its address, stop
 it, serve something else, and occasionally look into one profile.
 
-- **Top line:** how full the memory models load into is, and how much of that belongs to other
-  programs: the card's VRAM on Linux, the unified memory on a Mac (used counted as Activity
-  Monitor does: app memory, wired and compressed).
-- **Serving:** the one thing running: its address, how long it has been up, and where its
-  memory is (VRAM, RAM, swap, and files the kernel has cached). Always three lines, so the list
-  below does not move when a server starts or stops.
+- **Top line:** how full the memory models load into is: the card's VRAM on Linux (plus how
+  much other programs hold on wide screens), or unified memory on a Mac (used counted as
+  Activity Monitor does: app memory, wired and compressed; no "other programs" figure there,
+  since every program shares it).
+- **Serving:** the one thing running: its address, how long it has been up, and its memory
+  (VRAM, RAM, swap and file cache on Linux; model weight size, RSS and context on a Mac's
+  unified memory). Always three lines, so the list below does not move when a server starts or
+  stops; when nothing is serving, a crashed profile is shown on the second line. Border colour
+  follows state (green when serving, yellow while loading).
 - **Models / Engines:** the profiles grouped under their model, or under their engine; `tab`
   switches. So one picks a model and then one of its engines, or an engine and then one of its
-  models. A heading gives the model's size (or `not downloaded`, `won't fit`, tight) or whether
-  the engine is installed; an engine or model no profile uses is a heading with nothing under it.
-  Under a model a row names the engine, under an engine the model, then the headline speed, then
-  the profile id when it differs from the model id. The cursor moves over rows, not headings.
-  The marker says by shape whether a profile is running (●), can be started (○), cannot yet (·)
-  or crashed (✗); the list has no state word, which is in the details.
+  models. A heading gives the model's size (or `not downloaded`, `won't fit`, `tight`) or the
+  engine's shortened version and whether it is installed; an engine or model no profile uses is
+  a heading with nothing under it. Column labels sit above the rows (`engine` or `model`,
+  `state`, and `tok/s` and `profile` when present). Each row shows its marker, primary name,
+  state word from `phase()`, headline speed, and profile id when it differs from the model id.
+  The cursor moves over rows, not headings, and scrolls the list on short terminals.
 - **Details** of the selected profile (files, folder, speeds, command) are hidden. `i` swaps
-  the list for them in the same place, and `i` or `esc` swaps back.
-- **Bottom two lines:** a question, progress or result, then the keys. Every key keeps its
-  position; one that does nothing right now is dimmed.
+  the list for them in the same place (scrollable with `↑↓`), and `i` or `esc` swaps back.
+- **Bottom two lines:** a question (with `y yes  n no` kept visible on the right while long
+  questions wrap), filter input, progress or result, then the keys. Every key keeps its
+  position; one that does nothing right now is dimmed, and `enter` names its current action
+  (`start`, `download` or `restart`).
 
-Every line puts what matters first (id, then speed, then engine), so a narrow
-terminal cuts the least important text. The keys wrap onto more lines instead of being cut, and
-the details panel is the one region that gives up rows when the terminal is short.
+Every line puts what matters first (name, then state, then speed, then profile id), so a narrow
+terminal cuts the least important text. The keys fit on one line at 100 columns and wrap cleanly
+at 60; both the list and details panels scroll and clip when the terminal is short.
 
 Colour is spent on state (serving, loading, crashed) and the selected row only. Quitting the
 dashboard leaves the server running and says so on exit.

@@ -1,5 +1,6 @@
 // Wording and formatting shared by the commands and the dashboard.
 
+import { type Engine } from "./config";
 import { type ProfileStatus, type Snapshot, endpoint, huggingFace, missing, need } from "./runtime";
 
 const color = !!process.stdout.isTTY && !process.env.NO_COLOR;
@@ -15,6 +16,7 @@ export const pad = (s: string, w: number) => s + " ".repeat(Math.max(0, w - visi
 
 export const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 export const mib = (m: number) => `${(m / 1024).toFixed(1)} GB`;
+const memSize = (bytes: number) => (bytes < 100e6 ? `${Math.max(1, Math.round(bytes / 1e6))} MB` : gb(bytes));
 
 export function ago(epochSeconds: number): string {
   const s = Math.max(0, Math.round(Date.now() / 1000 - epochSeconds));
@@ -25,8 +27,8 @@ export function ago(epochSeconds: number): string {
 }
 
 /**
- * How each state looks. The marker tells states apart by shape as well as colour, because the
- * dashboard's list shows only the marker; a `faint` state also dims its whole row there.
+ * How each state looks. The marker tells states apart by shape as well as colour;
+ * a `faint` state also dims unselected rows in the dashboard's list.
  */
 const LOOK = {
   serving: { dot: "●", paint: green },
@@ -55,9 +57,23 @@ export function phase(s: ProfileStatus): { word: string; dot: string; label: str
   return { word, dot: look.paint(look.dot), label: look.paint(u.exitCode === null ? word : `${word} (exit ${u.exitCode})`), faint: !!look.faint };
 }
 
-/** Where a serving profile's memory is: on the card, in RAM, in swap, and how much of its files the kernel has cached. */
-export function memoryLine(s: ProfileStatus): string {
-  const parts = [s.vram ? `${mib(s.vram)} VRAM` : "", s.unit.ram ? `${gb(s.unit.ram)} RAM` : "", s.unit.swap ? yellow(`${gb(s.unit.swap)} in swap`) : "", s.unit.cache ? dim(`${gb(s.unit.cache)} file cache`) : ""];
+/** Where a serving profile's memory is: VRAM/RAM/swap/cache on Linux, or model size and RSS on a Mac's unified memory. */
+export function memoryLine(s: ProfileStatus, gpu?: Snapshot["gpu"]): string {
+  if (gpu?.kind === "unified") {
+    const bytes = need(s);
+    const parts = [
+      bytes !== null ? `${gb(bytes)} model` : "",
+      s.unit.ram ? `${memSize(s.unit.ram)} RSS` : "",
+      s.profile.context ? dim(`${s.profile.context} context`) : "",
+    ];
+    return parts.filter(Boolean).join("   ");
+  }
+  const parts = [
+    s.vram ? `${mib(s.vram)} VRAM` : "",
+    s.unit.ram ? `${memSize(s.unit.ram)} RAM` : "",
+    s.unit.swap ? yellow(`${memSize(s.unit.swap)} in swap`) : "",
+    s.unit.cache ? dim(`${memSize(s.unit.cache)} file cache`) : "",
+  ];
   return parts.filter(Boolean).join("   ");
 }
 
@@ -66,10 +82,27 @@ export function harnessLine(s: ProfileStatus): string {
   const models = [...new Set(s.harnesses.map((h) => h.model))];
   return models.map((m) => `${m} ${dim(`in ${s.harnesses.filter((h) => h.model === m).map((h) => h.name).join(", ")}`)}`).join("   ");
 }
-export const engineLabel = (s: ProfileStatus) => `${s.profile.engine.name} ${s.profile.engine.version}`.trim();
+
+/** Shortens raw `version_command` output (e.g. "version: 1.0.0-dev (build 12359, commit ...)" -> "b12359") for compact display. */
+export function shortVersion(e: Engine): string {
+  let v = e.version.trim();
+  if (!v) return "";
+  const build = v.match(/\bbuild\s+(\d+)\b/i);
+  if (build) return `b${build[1]}`;
+  v = v.replace(/^version:\s*/i, "");
+  for (const prefix of [e.name, e.id]) {
+    if (prefix && v.toLowerCase().startsWith(`${prefix.toLowerCase()} `)) v = v.slice(prefix.length).trim();
+  }
+  v = v.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  if (v.length > 24) v = v.split(/\s+/)[0].slice(0, 24);
+  return v;
+}
+
+export const engineTitle = (e: Engine) => `${e.name} ${shortVersion(e)}`.trim();
+export const engineLabel = (s: ProfileStatus) => engineTitle(s.profile.engine);
 
 /** Labels for the columns of a profile list, in the order both front ends show them. */
-export const COLUMNS = { id: "profile", state: "state", speed: "tok/s", engine: "engine" };
+export const COLUMNS = { id: "profile", model: "model", state: "state", speed: "tok/s", engine: "engine" };
 
 /** The headline speed for a list row, in tok/s: measured here if known, else the published figure, dimmed and marked "pub". */
 export function speed(s: ProfileStatus): string {

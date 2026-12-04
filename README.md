@@ -9,26 +9,28 @@ service on Linux, or a launchd job on macOS, shows what is running and where its
 swaps to another when you ask.
 
 ```
-  llmpick                                        GPU ██████████████░░ 21.2 GB of 24.0 GB
-╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ Serving                                                                                │
-│ ● qwen3-32b-q4   serving for 4m   llama.cpp b12359                                     │
-│   http://127.0.0.1:18080/v1   llmpick/local in pi, opencode                            │
-│   20.8 GB VRAM   0.8 GB RAM   10.3 GB file cache                                       │
-╰────────────────────────────────────────────────────────────────────────────────────────╯
-╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ Models                                                                  tab: by engine │
-│ qwen3-14b-q4   9.0 GB                                                                  │
-│   ○ llama.cpp   60 pub                                                                 │
-│   · vllm        95 pub   qwen3-14b-q4-vllm                                             │
-│ qwen3-32b-q4   19.8 GB                                                                 │
-│ ❯ ● llama.cpp   38                                                                     │
-╰────────────────────────────────────────────────────────────────────────────────────────╯
+  llmpick                                         GPU ██████████████░░ 21.2 GB of 24.0 GB
+╭─────────────────────────────────────────────────────────────────────────────────────────╮
+│ Serving                                                                                 │
+│ ● qwen3-32b-q4   serving for 4m   llama.cpp b12359                                      │
+│   http://127.0.0.1:18080/v1   llmpick/local in pi, opencode                             │
+│   20.8 GB VRAM   0.8 GB RAM   10.3 GB file cache                                        │
+╰─────────────────────────────────────────────────────────────────────────────────────────╯
+╭─────────────────────────────────────────────────────────────────────────────────────────╮
+│ Models                                                                   tab: by engine │
+│     engine     state           tok/s   profile                                          │
+│ qwen3-14b-q4  9.0 GB                                                                    │
+│   ○ llama.cpp  available       60 pub                                                   │
+│   · vllm       engine missing  95 pub  qwen3-14b-q4-vllm                                │
+│ qwen3-32b-q4  19.8 GB                                                                   │
+│ ❯ ● llama.cpp  serving         38                                                       │
+╰─────────────────────────────────────────────────────────────────────────────────────────╯
 
-  ↑↓ move   enter start   s stop   r restart   l logs   i details   tab by engine   / filter   q quit
+  ↑↓ move  enter restart  s stop  r restart  l logs  i details  tab engines  / filter  q quit
 ```
 
-On a Mac the top line shows unified memory instead: `memory ████░░ 11.6 GB of 48.0 GB`.
+On a Mac the top line shows unified memory (`memory ████░░░░░░░░░░░░ 12.1 GB of 48.0 GB`) and
+the Serving panel shows the model's weight size, RSS and context.
 
 ## Why
 
