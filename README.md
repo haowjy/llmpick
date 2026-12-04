@@ -17,17 +17,18 @@ swaps to another when you ask.
 │   20.8 GB VRAM   0.8 GB RAM   10.3 GB file cache                                        │
 ╰─────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─────────────────────────────────────────────────────────────────────────────────────────╮
-│ Models                                                                   tab: by engine │
+│ qwen3-32b-q4                                                         19.8 GB  esc: back │
 │     engine     state           tok/s   profile                                          │
-│ qwen3-14b-q4  9.0 GB                                                                    │
-│   ○ llama.cpp  available       60 pub                                                   │
-│   · vllm       engine missing  95 pub  qwen3-14b-q4-vllm                                │
-│ qwen3-32b-q4  19.8 GB                                                                   │
 │ ❯ ● llama.cpp  serving         38                                                       │
+│   · vllm       engine missing  95 pub  qwen3-32b-q4-vllm                                │
 ╰─────────────────────────────────────────────────────────────────────────────────────────╯
 
-  ↑↓ move  enter restart  s stop  r restart  l logs  space details  tab engines  / filter  q quit
+  ↑↓ move  enter restart  s stop  r restart  l logs  space details  esc back  tab engines
+  / filter  q quit
 ```
+
+The picture shows one model opened: the dashboard starts on the list of models (or engines,
+with `tab`), and `enter` on one lists the engines that serve it (or the models on it).
 
 On a Mac the top line shows unified memory (`memory ████░░░░░░░░░░░░ 12.1 GB of 48.0 GB`) and
 the Serving panel shows the model's weight size, RSS and context.

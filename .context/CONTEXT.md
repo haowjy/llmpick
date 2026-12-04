@@ -136,24 +136,24 @@ it, serve something else, and occasionally look into one profile.
   unified memory). Always three lines, so the list below does not move when a server starts or
   stops; when nothing is serving, a crashed profile is shown on the second line. Border colour
   follows state (green when serving, yellow while loading).
-- **Models / Engines:** the profiles grouped under their model, or under their engine; `tab`
-  switches. So one picks a model and then one of its engines, or an engine and then one of its
-  models. A heading gives the model's size (or `not downloaded`, `won't fit`, `tight`) or the
-  engine's shortened version and whether it is installed; an engine or model no profile uses is
-  a heading with nothing under it. Column labels sit above the rows (`engine` or `model`,
-  `state`, and `tok/s` and `profile` when present). Each row shows its marker, primary name,
-  state word from `phase()`, headline speed, and profile id when it differs from the model id.
-  The cursor moves over rows, not headings, and scrolls the list on short terminals.
-- **Details** of the selected profile (files, folder, speeds, command) are hidden. `space` or `i` swaps
-  the list for them in the same place (scrollable with `↑↓`), and `space`, `i` or `esc` swaps back.
+- **Models / Engines:** a two-step picker. The first list is every model (or every engine;
+  `tab` switches) with its size or install state and how many pairings it has. `enter` swaps the
+  list for that model's engines (or that engine's models), each with its state word from
+  `phase()`, speed and profile id when it differs from the model id; `enter` there starts it and
+  `esc` goes back. `tab` from a pairing opens the other list with the cursor on that pairing's
+  engine (or model), so a user can come at one profile from either side. A model or engine no
+  profile uses is listed with `no engine set up`. Rows sit four columns in (cursor, marker) and
+  share one name column, capped and cut with `…`, so the state column never moves.
+- **Details** of the selected pairing (files, folder, speeds, command) are hidden. `space` or `i` swaps
+  the pairings for them in the same place (scrollable with `↑↓`), and `space`, `i` or `esc` swaps back.
 - **Bottom two lines:** a question (with `y yes  n no` kept visible on the right while long
   questions wrap), filter input, progress or result, then the keys. Every key keeps its
   position; one that does nothing right now is dimmed, and `enter` names its current action
-  (`start`, `download` or `restart`).
+  (`engines`/`models` in the first list; `start`, `download` or `restart` among pairings). The
+  bar's height is worked out from its text, so the panels above leave it room.
 
 Every line puts what matters first (name, then state, then speed, then profile id), so a narrow
-terminal cuts the least important text. The keys fit on one line at 100 columns and wrap cleanly
-at 60; both the list and details panels scroll and clip when the terminal is short.
+terminal cuts the least important text. Both the list and details panels scroll and clip when the terminal is short.
 
 Colour is spent on state (serving, loading, crashed) and the selected row only. Quitting the
 dashboard leaves the server running and says so on exit.
@@ -174,10 +174,10 @@ dashboard leaves the server running and says so on exit.
   `model` field of each request. It can be built on `plan` and `serve` if that becomes wanted.
 - **Engines and models are two lists; a profile is the pairing.** People choose from either
   side ("I have this GGUF", "I want llama.cpp"), so `ls` searches engine and model ids as well as
-  the profile's, and the dashboard lists profiles under their model or their engine. A model is files, not a family name: the GGUF and
+  the profile's, and the dashboard picks a model then an engine, or the reverse. A model is files, not a family name: the GGUF and
   the MLX weights of one model are two `[models]` rows. There is no separate pairing table, because
   the arguments belong to the pairing and the profile already holds them. An engine or model no
-  profile uses shows only in the dashboard, as a heading; `ls` lists profiles.
+  profile uses shows only in the dashboard's first list; `ls` lists profiles.
 - **A model with no `files` is the whole repo.** MLX and safetensors models are folders, not one
   file. Such a folder counts as downloaded when it holds something besides `.cache` and `hf` left
   no `.incomplete` file in it. A split GGUF lists every part in `files`, since checking only the

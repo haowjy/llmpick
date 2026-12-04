@@ -1,7 +1,7 @@
-// The dashboard: what is serving on top, the profiles below, one key per action.
-// The profiles are listed under their model or under their engine (tab switches), so a user
-// picks a model then one of its engines, or an engine then one of its models.
-// The list and one profile's details share the same place; i switches between them.
+// The dashboard: what is serving on top, a picker below, one key per action.
+// The picker lists models (or engines; tab switches). Enter on one swaps the list for its
+// pairings: a model's engines, or an engine's models. Enter there starts that profile; esc goes back.
+// The pairings and one profile's details share the same place; space switches between them.
 // Lines put what matters first, so a narrow terminal cuts the least important text.
 
 import { useEffect, useRef, useState } from "react";
@@ -15,7 +15,6 @@ type Flash = { text: string; error: boolean };
 type View = "model" | "engine";
 /** A heading names a model or an engine; the pairings under it are the rows the cursor moves over. */
 type Group = { key: string; title: string; state: string; faint: boolean; rows: ProfileStatus[] };
-type Line = { kind: "group"; group: Group } | { kind: "row"; status: ProfileStatus };
 type Ask = { text: string; yes: () => void };
 
 /** A bordered region. One that may `clip` gives up its last rows when the terminal is too short. */
@@ -63,8 +62,8 @@ function Key({ k, what, off, last }: { k: string; what: string; off?: boolean; l
 function modelState(m: ModelStatus): { state: string; faint: boolean } {
   const size = m.files.every((f) => f.size !== null) && m.files.length ? gb(m.files.reduce((sum, f) => sum + f.size!, 0)) : "";
   if (m.files.some((f) => f.size === null)) return { state: "not downloaded", faint: true };
-  if (m.fit === "too big") return { state: `${size}  won't fit`, faint: true };
-  return { state: m.fit === "tight" ? `${size}  tight` : size, faint: false };
+  if (m.fit === "too big") return { state: `${size} won't fit`, faint: true };
+  return { state: m.fit === "tight" ? `${size} tight` : size, faint: false };
 }
 
 /** Pads to exactly w columns, cutting with "…" when longer. */
@@ -79,7 +78,7 @@ function groups(snap: Snapshot, view: View, matches: Set<string>, filtered: bool
       : snap.engines.map((e: EngineStatus) => ({
           key: e.engine.id,
           title: engineTitle(e.engine),
-          state: e.bin ? "" : `not installed (${e.engine.requires ?? e.engine.bin})`,
+          state: e.bin ? "installed" : `not installed (${e.engine.requires ?? e.engine.bin})`,
           faint: !e.bin,
           rows: snap.profiles.filter((s) => s.profile.engine === e.engine),
         }));
@@ -91,6 +90,9 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const { columns, rows } = useWindowSize();
   const [snap, setSnap] = useState(first);
   const [selected, setSelected] = useState(first.profiles[0].profile.id);
+  /** The model or engine the cursor is on in the first list, and the one whose pairings are open (null: none). */
+  const [groupSel, setGroupSel] = useState(first.profiles.find(isLive)?.profile.model.id ?? "");
+  const [picked, setPicked] = useState<string | null>(null);
   const [filter, setFilter] = useState("");
   const [filtering, setFiltering] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
@@ -115,8 +117,10 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
 
   const matches = new Set(search(cfg, filter.split(/\s+/)).map((p) => p.id));
   const grouped = groups(snap, view, matches, !!filter.trim());
-  const list = grouped.flatMap((g) => g.rows); // in the order shown, for the cursor
-  const cur: ProfileStatus | undefined = list.find((s) => s.profile.id === selected) ?? list[0];
+  const curGroup = grouped.find((g) => g.key === groupSel) ?? grouped[0];
+  const open = picked === null ? undefined : grouped.find((g) => g.key === picked);
+  const list = open?.rows ?? []; // the pairings the cursor moves over
+  const cur: ProfileStatus | undefined = open && (list.find((s) => s.profile.id === selected) ?? list[0]);
   const serving = live(snap);
   const crashed = snap.profiles.filter((s) => s.unit.state === "failed");
   const todo = cur && plan(snap, cur);
@@ -198,13 +202,35 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     setAsk({ text: `Stop ${names}?`, yes: () => act(`stopping ${names}`, stop) });
   }
 
+  /** Enter on a model or engine: show its pairings, the cursor on the one serving if any. */
+  function pick(g: Group) {
+    if (!g.rows.length) return say(`No ${view === "model" ? "engine" : "model"} is set up for ${g.key}. Add a profile for it to profiles.toml.`, true);
+    setSelected((g.rows.find(isLive) ?? g.rows[0]).profile.id);
+    setPicked(g.key);
+  }
+
+  /** Tab: the other list, with the cursor on the open profile's engine or model, or on the first. */
+  function swapView() {
+    const next: View = view === "model" ? "engine" : "model";
+    setGroupSel(cur ? (next === "model" ? cur.profile.model.id : cur.profile.engine.id) : "");
+    setPicked(null);
+    setView(next);
+  }
+
   function move(by: number) {
     if (detailOpen) {
       setDetailScroll((n) => Math.max(0, Math.min(Math.max(0, detailRows.length - 1), n + by)));
       return;
     }
-    if (!list.length) return;
     // From the previous value, so two arrow presses in one tick both count.
+    if (!open) {
+      if (!grouped.length) return;
+      return setGroupSel((was) => {
+        const i = Math.max(0, grouped.findIndex((g) => g.key === was));
+        return grouped[Math.min(grouped.length - 1, Math.max(0, i + by))].key;
+      });
+    }
+    if (!list.length) return;
     setSelected((was) => {
       const i = Math.max(0, list.findIndex((s) => s.profile.id === was));
       return list[Math.min(list.length - 1, Math.max(0, i + by))].profile.id;
@@ -228,11 +254,12 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     setFlash(null);
     if (key.upArrow || input === "k") return move(-1);
     if (key.downArrow || input === "j") return move(1);
-    if (key.escape) return detailOpen ? setDetailOpen(false) : setFilter("");
+    if (key.escape) return detailOpen ? setDetailOpen(false) : open ? (setGroupSel(open.key), setPicked(null)) : setFilter("");
     if (input === "q") return exit();
-    if (input === "/") return (setDetailOpen(false), setFiltering(true));
+    if (input === "/") return (setDetailOpen(false), setPicked(null), setFiltering(true));
     if ((input === "i" || input === " ") && (cur || detailOpen)) return (setDetailScroll(0), setDetailOpen(!detailOpen));
-    if (key.tab && !detailOpen) return setView(view === "model" ? "engine" : "model");
+    if (key.tab && !detailOpen) return swapView();
+    if (key.return && !open && curGroup) return pick(curGroup);
     if (working.current) return;
     if (key.return && cur) return start(cur);
     if (input === "s") return stopServing();
@@ -243,50 +270,61 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const width = Math.min(columns, 120);
   const servingColor = !serving.length ? undefined : serving.every((s) => s.healthy) ? "green" : "yellow";
 
-  // Under a model a row names the engine; under an engine, the model. Then the state word, then
-  // speed, then the profile id when it differs from the model's, so a narrow terminal cuts the least important first.
-  const primaryCol = view === "model" ? COLUMNS.engine : COLUMNS.model;
+  const other = view === "model" ? "engine" : "model";
+  const modal = !!ask || filtering;
+  const enterWhat = !open ? `${other}s` : todo?.kind === "download" ? "download" : cur && isLive(cur) ? "restart" : "start";
+  const enterable = open ? !!cur && todo?.kind !== "blocked" : !!curGroup?.rows.length;
+  // The key bar, in order. Every key keeps its place; one that does nothing right now is dimmed.
+  const keys: [string, string, boolean][] = [
+    ["↑↓", detailOpen ? "scroll" : "move", modal || (!detailOpen && (open ? list.length : grouped.length) <= 1)],
+    ["enter", enterWhat, modal || !enterable],
+    ["s", "stop", modal || !serving.length],
+    ["r", "restart", modal || !serving.length],
+    ["l", "logs", modal || !cur],
+    ["space", detailOpen ? "list" : "details", modal || (!cur && !detailOpen)],
+    ["esc", "back", modal || (!open && !detailOpen && !filter)],
+    ["tab", `${other}s`, modal || detailOpen],
+    ["/", "filter", modal],
+    ["q", "quit", modal],
+  ];
+  // First list: a model's (or engine's) name, its state, and how many pairings it has.
+  // Pairings: the engine (or model), its state word, speed, then the profile id when it differs
+  // from the model's, so a narrow terminal cuts the least important first.
+  // Every row sits 4 in (cursor, marker); long names are cut so the next column never moves.
+  const firstCol = open ? other : view;
   const rowName = (s: ProfileStatus) => (view === "model" ? s.profile.engine.name : s.profile.model.id);
-  // One name column for headings and the rows under them, so every second column starts at the
-  // same place. Rows sit 4 in (cursor, marker). Long names are cut, never allowed to push it.
-  const nameW = Math.min(
-    Math.max(28, Math.floor(width / 3)),
-    Math.max(4 + primaryCol.length, ...grouped.map((g) => g.title.length), ...list.map((s) => 4 + visible(rowName(s)))),
-  );
-  const stateW = Math.max(COLUMNS.state.length, ...list.map((s) => visible(phase(s).label)));
-  const speedW = list.some((s) => speed(s)) ? Math.max(COLUMNS.speed.length, ...list.map((s) => visible(speed(s)))) : 0;
+  const names = open ? list.map(rowName) : grouped.map((g) => g.title);
+  const nameW = Math.min(Math.max(24, Math.floor(width / 3)), Math.max(firstCol.length, ...names.map((n) => visible(n))));
+  const stateW = Math.max(COLUMNS.state.length, ...(open ? list.map((s) => visible(phase(s).label)) : grouped.map((g) => visible(g.state))));
+  const speedW = open && list.some((s) => speed(s)) ? Math.max(COLUMNS.speed.length, ...list.map((s) => visible(speed(s)))) : 0;
   const hasProfileCol = list.some((s) => s.profile.id !== s.profile.model.id);
+  const count = (g: Group) => (g.rows.length ? `${g.rows.length} ${other}${g.rows.length > 1 ? "s" : ""}` : `no ${other} set up`);
+  /** A model or engine's marker: its serving pairing's, else an available one's, else dimmed. */
+  const groupLook = (g: Group) => {
+    const best = g.rows.find(isLive) ?? g.rows.find((r) => !phase(r).faint);
+    return { dot: best ? phase(best).dot : dim("·"), faint: g.faint || !best };
+  };
 
-  // Keep the selected row (and its group heading) inside the terminal height on short screens.
-  const lines: Line[] = grouped.flatMap((group) => [
-    { kind: "group" as const, group },
-    ...group.rows.map((status) => ({ kind: "row" as const, status })),
-  ]);
-  const keyLines = width >= 96 ? 1 : 2;
-  const chrome = 1 + 6 + 3 + (list.length ? 1 : 0) + 1 + keyLines;
+  // Keep the cursor inside the terminal height on short screens.
+  const keyLines = Math.ceil(keys.reduce((n, [k, what]) => n + k.length + what.length + 3, 0) / Math.max(20, width - 4));
+  const chrome = 1 + 6 + 3 + 1 + 1 + keyLines;
   const listBudget = Math.max(3, rows - chrome);
+  const total = open ? list.length : grouped.length;
+  const curIdx = open ? Math.max(0, list.indexOf(cur!)) : Math.max(0, grouped.indexOf(curGroup!));
   let scrollStart = 0;
-  if (lines.length > listBudget) {
-    const curIdx = lines.findIndex((l) => l.kind === "row" && l.status === cur);
-    const wantTop = curIdx > 0 && lines[curIdx - 1].kind === "group" ? curIdx - 1 : Math.max(0, curIdx);
-    scrollStart = listScroll.current;
-    if (wantTop < scrollStart) scrollStart = wantTop;
-    else if (curIdx >= scrollStart + listBudget) scrollStart = curIdx - listBudget + 1;
-    scrollStart = Math.max(0, Math.min(scrollStart, lines.length - listBudget));
+  if (total > listBudget) {
+    scrollStart = Math.min(listScroll.current, curIdx);
+    if (curIdx >= scrollStart + listBudget) scrollStart = curIdx - listBudget + 1;
+    scrollStart = Math.max(0, Math.min(scrollStart, total - listBudget));
   }
   listScroll.current = scrollStart;
-  const visibleLines = lines.slice(scrollStart, scrollStart + listBudget);
-  const scrolled = lines.length > listBudget;
-  const scrollHint = scrolled ? `${scrollStart > 0 ? "↑" : ""}${scrollStart + listBudget < lines.length ? "↓" : ""}` : "";
+  const scrollHint = total > listBudget ? `${scrollStart > 0 ? "↑" : ""}${scrollStart + listBudget < total ? "↓" : ""}` : "";
 
-  const modal = !!ask || filtering;
-  const enterWhat = todo?.kind === "download" ? "download" : cur && isLive(cur) ? "restart" : "start";
-  const enterable = !!cur && todo?.kind !== "blocked";
   const listRight = filtering
     ? `/${filter}▏`
     : filter
       ? `/${filter}  esc: clear`
-      : `${scrollHint ? `${scrollHint}  ` : ""}tab: by ${view === "model" ? "engine" : "model"}`;
+      : `${scrollHint ? `${scrollHint}  ` : ""}${open ? `${open.state}  esc: back` : `tab: ${other}s`}`;
 
   return (
     <Box flexDirection="column" width={width} height={rows}>
@@ -332,45 +370,46 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
           ))}
         </Panel>
       ) : (
-        <Panel title={view === "model" ? "Models" : "Engines"} right={listRight} clip>
+        <Panel title={open ? open.title : view === "model" ? "Models" : "Engines"} right={listRight} clip>
           {!grouped.length ? (
-            <Text dimColor>{filter ? `No profiles match "${filter}". Press esc to clear.` : "Nothing configured."}</Text>
-          ) : null}
-          {list.length ? (
+            <Text dimColor>{filter ? `Nothing matches "${filter}". Press esc to clear.` : "Nothing configured."}</Text>
+          ) : (
             <Text dimColor wrap="truncate-end">
               {"    "}
-              {cut(primaryCol, nameW - 4)}
+              {pad(firstCol, nameW)}
               {"  "}
               {pad(COLUMNS.state, stateW)}
-              {speedW ? `  ${pad(COLUMNS.speed, speedW)}` : ""}
-              {hasProfileCol ? `  ${COLUMNS.id}` : ""}
+              {open ? `${speedW ? `  ${pad(COLUMNS.speed, speedW)}` : ""}${hasProfileCol ? `  ${COLUMNS.id}` : ""}` : `  ${other}s`}
             </Text>
-          ) : null}
-          {visibleLines.map((line) => {
-            if (line.kind === "group") {
-              const g = line.group;
-              return (
-                <Text key={`g:${g.key}`} wrap="truncate-end" dimColor={g.faint}>
-                  <Text bold>{cut(g.title, nameW)}</Text>
-                  <Text dimColor>{g.state ? `  ${g.state}` : ""}{g.rows.length ? "" : `  no ${view === "model" ? "engine" : "model"} set up`}</Text>
-                </Text>
-              );
-            }
-            const s = line.status;
-            const on = s === cur;
-            const ph = phase(s);
-            const id = s.profile.id === s.profile.model.id ? "" : s.profile.id;
-            return (
-              <Text key={`r:${s.profile.id}`} wrap="truncate-end">
-                <Text color="cyan">{on ? "❯" : " "}</Text> {ph.dot}{" "}
-                <Text bold={on} dimColor={ph.faint && !on}>{cut(rowName(s), nameW - 4)}</Text>
-                {"  "}
-                {pad(ph.label, stateW)}
-                {speedW ? `  ${pad(speed(s), speedW)}` : ""}
-                {id ? <Text dimColor>{`  ${id}`}</Text> : ""}
-              </Text>
-            );
-          })}
+          )}
+          {open
+            ? list.slice(scrollStart, scrollStart + listBudget).map((s) => {
+                const on = s === cur;
+                const ph = phase(s);
+                const id = s.profile.id === s.profile.model.id ? "" : s.profile.id;
+                return (
+                  <Text key={s.profile.id} wrap="truncate-end">
+                    <Text color="cyan">{on ? "❯" : " "}</Text> {ph.dot}{" "}
+                    <Text bold={on} dimColor={ph.faint && !on}>{cut(rowName(s), nameW)}</Text>
+                    {"  "}
+                    {pad(ph.label, stateW)}
+                    {speedW ? `  ${pad(speed(s), speedW)}` : ""}
+                    {id ? <Text dimColor>{`  ${id}`}</Text> : ""}
+                  </Text>
+                );
+              })
+            : grouped.slice(scrollStart, scrollStart + listBudget).map((g) => {
+                const on = g === curGroup;
+                const look = groupLook(g);
+                return (
+                  <Text key={g.key} wrap="truncate-end">
+                    <Text color="cyan">{on ? "❯" : " "}</Text> {look.dot}{" "}
+                    <Text bold={on} dimColor={look.faint && !on}>{cut(g.title, nameW)}</Text>
+                    <Text dimColor={look.faint && !on}>{"  "}{pad(g.state, stateW)}</Text>
+                    <Text dimColor>{"  "}{count(g)}</Text>
+                  </Text>
+                );
+              })}
         </Panel>
       )}
 
@@ -396,15 +435,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
       </Box>
       <Box paddingX={2} flexShrink={0}>
         <Text wrap="wrap">
-          <Key k="↑↓" what={detailOpen ? "scroll" : "move"} off={modal || (!detailOpen && list.length <= 1)} />
-          <Key k="enter" what={enterWhat} off={modal || !enterable} />
-          <Key k="s" what="stop" off={modal || !serving.length} />
-          <Key k="r" what="restart" off={modal || !serving.length} />
-          <Key k="l" what="logs" off={modal || !cur} />
-          <Key k="space" what={detailOpen ? "list" : "details"} off={modal || (!cur && !detailOpen)} />
-          <Key k="tab" what={view === "model" ? "engines" : "models"} off={modal || detailOpen} />
-          <Key k="/" what="filter" off={modal} />
-          <Key k="q" what="quit" off={modal} last />
+          {keys.map(([k, what, off], i) => <Key key={k} k={k} what={what} off={off} last={i === keys.length - 1} />)}
         </Text>
       </Box>
     </Box>
