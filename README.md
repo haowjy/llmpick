@@ -26,7 +26,7 @@ swaps to another when you ask.
 │ ❯ ● llama.cpp  serving         38                                                       │
 ╰─────────────────────────────────────────────────────────────────────────────────────────╯
 
-  ↑↓ move  enter restart  s stop  r restart  l logs  i details  tab engines  / filter  q quit
+  ↑↓ move  enter restart  s stop  r restart  l logs  space details  tab engines  / filter  q quit
 ```
 
 On a Mac the top line shows unified memory (`memory ████░░░░░░░░░░░░ 12.1 GB of 48.0 GB`) and

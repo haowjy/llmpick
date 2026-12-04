@@ -67,6 +67,9 @@ function modelState(m: ModelStatus): { state: string; faint: boolean } {
   return { state: m.fit === "tight" ? `${size}  tight` : size, faint: false };
 }
 
+/** Pads to exactly w columns, cutting with "…" when longer. */
+const cut = (t: string, w: number) => (t.length > w ? `${t.slice(0, Math.max(0, w - 1))}…` : pad(t, w));
+
 function groups(snap: Snapshot, view: View, matches: Set<string>, filtered: boolean): Group[] {
   const shown = (rows: ProfileStatus[], text: string) =>
     rows.filter((s) => matches.has(s.profile.id)).length || (!filtered && !rows.length) || (filtered && !rows.length && matches.has(text));
@@ -228,7 +231,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     if (key.escape) return detailOpen ? setDetailOpen(false) : setFilter("");
     if (input === "q") return exit();
     if (input === "/") return (setDetailOpen(false), setFiltering(true));
-    if (input === "i" && (cur || detailOpen)) return (setDetailScroll(0), setDetailOpen(!detailOpen));
+    if ((input === "i" || input === " ") && (cur || detailOpen)) return (setDetailScroll(0), setDetailOpen(!detailOpen));
     if (key.tab && !detailOpen) return setView(view === "model" ? "engine" : "model");
     if (working.current) return;
     if (key.return && cur) return start(cur);
@@ -244,7 +247,12 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   // speed, then the profile id when it differs from the model's, so a narrow terminal cuts the least important first.
   const primaryCol = view === "model" ? COLUMNS.engine : COLUMNS.model;
   const rowName = (s: ProfileStatus) => (view === "model" ? s.profile.engine.name : s.profile.model.id);
-  const nameW = Math.max(primaryCol.length, ...list.map((s) => visible(rowName(s))));
+  // One name column for headings and the rows under them, so every second column starts at the
+  // same place. Rows sit 4 in (cursor, marker). Long names are cut, never allowed to push it.
+  const nameW = Math.min(
+    Math.max(28, Math.floor(width / 3)),
+    Math.max(4 + primaryCol.length, ...grouped.map((g) => g.title.length), ...list.map((s) => 4 + visible(rowName(s)))),
+  );
   const stateW = Math.max(COLUMNS.state.length, ...list.map((s) => visible(phase(s).label)));
   const speedW = list.some((s) => speed(s)) ? Math.max(COLUMNS.speed.length, ...list.map((s) => visible(speed(s)))) : 0;
   const hasProfileCol = list.some((s) => s.profile.id !== s.profile.model.id);
@@ -331,7 +339,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
           {list.length ? (
             <Text dimColor wrap="truncate-end">
               {"    "}
-              {pad(primaryCol, nameW)}
+              {cut(primaryCol, nameW - 4)}
               {"  "}
               {pad(COLUMNS.state, stateW)}
               {speedW ? `  ${pad(COLUMNS.speed, speedW)}` : ""}
@@ -343,7 +351,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
               const g = line.group;
               return (
                 <Text key={`g:${g.key}`} wrap="truncate-end" dimColor={g.faint}>
-                  <Text bold>{g.title}</Text>
+                  <Text bold>{cut(g.title, nameW)}</Text>
                   <Text dimColor>{g.state ? `  ${g.state}` : ""}{g.rows.length ? "" : `  no ${view === "model" ? "engine" : "model"} set up`}</Text>
                 </Text>
               );
@@ -355,7 +363,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
             return (
               <Text key={`r:${s.profile.id}`} wrap="truncate-end">
                 <Text color="cyan">{on ? "❯" : " "}</Text> {ph.dot}{" "}
-                <Text bold={on} dimColor={ph.faint && !on}>{pad(rowName(s), nameW)}</Text>
+                <Text bold={on} dimColor={ph.faint && !on}>{cut(rowName(s), nameW - 4)}</Text>
                 {"  "}
                 {pad(ph.label, stateW)}
                 {speedW ? `  ${pad(speed(s), speedW)}` : ""}
@@ -393,7 +401,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
           <Key k="s" what="stop" off={modal || !serving.length} />
           <Key k="r" what="restart" off={modal || !serving.length} />
           <Key k="l" what="logs" off={modal || !cur} />
-          <Key k="i" what={detailOpen ? "list" : "details"} off={modal || (!cur && !detailOpen)} />
+          <Key k="space" what={detailOpen ? "list" : "details"} off={modal || (!cur && !detailOpen)} />
           <Key k="tab" what={view === "model" ? "engines" : "models"} off={modal || detailOpen} />
           <Key k="/" what="filter" off={modal} />
           <Key k="q" what="quit" off={modal} last />

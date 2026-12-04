@@ -144,8 +144,8 @@ it, serve something else, and occasionally look into one profile.
   `state`, and `tok/s` and `profile` when present). Each row shows its marker, primary name,
   state word from `phase()`, headline speed, and profile id when it differs from the model id.
   The cursor moves over rows, not headings, and scrolls the list on short terminals.
-- **Details** of the selected profile (files, folder, speeds, command) are hidden. `i` swaps
-  the list for them in the same place (scrollable with `↑↓`), and `i` or `esc` swaps back.
+- **Details** of the selected profile (files, folder, speeds, command) are hidden. `space` or `i` swaps
+  the list for them in the same place (scrollable with `↑↓`), and `space`, `i` or `esc` swaps back.
 - **Bottom two lines:** a question (with `y yes  n no` kept visible on the right while long
   questions wrap), filter input, progress or result, then the keys. Every key keeps its
   position; one that does nothing right now is dimmed, and `enter` names its current action
