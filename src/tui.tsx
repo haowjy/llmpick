@@ -9,7 +9,7 @@ import { Box, Text, render, useApp, useInput, useWindowSize } from "ink";
 import Spinner from "ink-spinner";
 import { type Config, matchText, search } from "./config";
 import { type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, attach, endpoint, isLive, live, logCommand, missing, noHf, plan, serve, snapshot, stopAll, sync } from "./runtime";
-import { COLUMNS, ago, detail, dim, engineLabel, engineTitle, gb, harnessLine, memoryLine, mib, pad, phase, speed, stopQuestion, visible } from "./ui";
+import { COLUMNS, ago, detail, dim, engineDetail, modelDetail, engineLabel, engineTitle, gb, harnessLine, memoryLine, mib, pad, phase, speed, stopQuestion, visible } from "./ui";
 
 type Flash = { text: string; error: boolean };
 type View = "model" | "engine";
@@ -128,7 +128,15 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const serving = live(snap);
   const crashed = snap.profiles.filter((s) => s.unit.state === "failed");
   const todo = cur && plan(snap, cur);
-  const detailRows = detailOpen && cur ? detail(cur, snap) : [];
+  // Details follow the cursor: the pairing when one is open, else the model or engine it is on.
+  const target: { title: string; rows: [string, string][] } | null = cur
+    ? { title: cur.profile.id, rows: detail(cur, snap) }
+    : !curGroup
+      ? null
+      : view === "model"
+        ? { title: curGroup.title, rows: modelDetail(snap.models.find((m) => m.model.id === curGroup.key)!, snap) }
+        : { title: curGroup.title, rows: engineDetail(snap.engines.find((e) => e.engine.id === curGroup.key)!, snap) };
+  const detailRows = detailOpen && target ? target.rows : [];
 
   const say = (text: string, error = false) => setFlash({ text: text.split("\n")[0], error });
   /** How an action ended: its message, or the harness config that could not follow it. The panels already show that it worked. */
@@ -278,7 +286,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     if (key.escape) return detailOpen ? setDetailOpen(false) : open ? (setGroupSel(open.key), setPicked(null)) : setFilter("");
     if (input === "q") return exit();
     if (input === "/") return (setDetailOpen(false), setPicked(null), setFiltering(true));
-    if ((input === "i" || input === " ") && (cur || detailOpen)) return (setDetailScroll(0), setDetailOpen(!detailOpen));
+    if ((input === "i" || input === " ") && (target || detailOpen)) return (setDetailScroll(0), setDetailOpen(!detailOpen));
     if (key.tab && !detailOpen) return swapView();
     if (key.return && !open && curGroup) return pick(curGroup);
     if (input === "s") return stopServing();
@@ -302,7 +310,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     ["s", "stop", modal || (busy ? working.current?.kind !== "start" : !serving.length)],
     ["r", "restart", modal || !!busy || !serving.length],
     ["l", "logs", modal || !!busy || !cur],
-    ["space", detailOpen ? "list" : "details", modal || (!cur && !detailOpen)],
+    ["space", detailOpen ? "list" : "details", modal || (!target && !detailOpen)],
     ["esc", "back", modal || (!open && !detailOpen && !filter)],
     ["tab", `${other}s`, modal || detailOpen],
     ["/", "filter", modal],
@@ -381,8 +389,8 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
         </Box>
       </Panel>
 
-      {detailOpen && cur ? (
-        <Panel title={cur.profile.id} right={detailScroll > 0 ? "↑  esc: back" : "esc: back"} clip>
+      {detailOpen && target ? (
+        <Panel title={target.title} right={detailScroll > 0 ? "↑  esc: back" : "esc: back"} clip>
           {detailRows.slice(detailScroll).map(([k, v], idx) => (
             <Box key={`${k}-${idx}`} flexShrink={0}>
               <Box width={10} flexShrink={0}><Text dimColor>{k}</Text></Box>

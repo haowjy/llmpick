@@ -1,7 +1,7 @@
 // Wording and formatting shared by the commands and the dashboard.
 
 import { type Engine } from "./config";
-import { type ProfileStatus, type Snapshot, endpoint, huggingFace, missing, need } from "./runtime";
+import { type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, endpoint, huggingFace, missing, need } from "./runtime";
 
 const color = !!process.stdout.isTTY && !process.env.NO_COLOR;
 const sgr = (code: string) => (s: string) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -117,26 +117,67 @@ export function stopQuestion(id: string, stops: string[]): string | null {
   return stops.length === 1 && stops[0] === id ? `Restart ${id}?` : `Stop ${stops.join(", ")} and start ${id}?`;
 }
 
-/** Everything about one profile, as label and value pairs. */
-export function detail(s: ProfileStatus, snap: Snapshot): [string, string][] {
+type Rows = [string, string][];
+const collect = () => {
+  const rows: Rows = [];
+  return { rows, add: (label: string, value: string | undefined) => void (value && rows.push([label, value])) };
+};
+
+/** A model's size on disk, or that it is not downloaded, and how it compares with this machine's memory. */
+export function modelSummary(m: ModelStatus): string {
+  if (m.files.some((f) => f.size === null)) return yellow("not downloaded");
+  const size = gb(m.files.reduce((sum, f) => sum + (f.size ?? 0), 0));
+  return m.fit === "too big" ? red(`${size}  won't fit`) : m.fit === "tight" ? yellow(`${size}  tight`) : size;
+}
+
+/** One line per profile: its marker, the other side of the pairing, its state, and its id when that differs from the model's. */
+function pairings(list: ProfileStatus[], name: (s: ProfileStatus) => string): string | undefined {
+  if (!list.length) return undefined;
+  const w = Math.max(...list.map((s) => visible(name(s))));
+  return list.map((s) => `${phase(s).dot} ${pad(name(s), w)}  ${phase(s).label}${s.profile.id === s.profile.model.id ? "" : dim(`  ${s.profile.id}`)}`).join("\n");
+}
+
+/** Everything about one model: its files, where they come from, what they take on disk, and the engines set up for it. */
+export function modelDetail(m: ModelStatus, snap: Snapshot): Rows {
+  const { rows, add } = collect();
+  const list = snap.profiles.filter((s) => s.profile.model === m.model);
+  const present = m.files.filter((f) => f.size !== null);
+  // The machine's memory in the meter's units (1024³), so "48 GB" reads the same in both places.
+  const room = mib(snap.memory.total / 2 ** 20);
+  add("state", present.length < m.files.length ? yellow("not downloaded") : m.fit === "too big" ? red(`won't fit: more than this machine's ${room}`) : m.fit === "tight" ? yellow(`downloaded, tight: more than the GPU holds`) : `downloaded, fits in ${room}`);
+  for (const f of m.files) add(f.key, f.size === null ? `${red("✗")} ${f.name} ${red("missing")}` : `${green("✓")} ${f.name} ${dim(gb(f.size))}`);
+  add("on disk", present.length ? gb(present.reduce((sum, f) => sum + f.size!, 0)) : "nothing yet");
+  add("folder", m.model.dir);
+  add("from", huggingFace(m.model));
+  if (present.length < m.files.length && m.model.repo && list.length) add("download", `llmpick download ${list[0].profile.id}`);
+  add("engines", pairings(list, (s) => engineLabel(s)) ?? dim("none set up: add a profile for it"));
+  return rows;
+}
+
+/** Everything about one engine: where its program is, its version, and the models set up on it. */
+export function engineDetail(e: EngineStatus, snap: Snapshot): Rows {
+  const { rows, add } = collect();
+  add("state", e.bin ? "installed" : red(`not installed (${e.engine.requires ?? e.engine.bin})`));
+  add("program", e.bin ?? e.engine.bin);
+  add("version", e.engine.version);
+  add("models", pairings(snap.profiles.filter((s) => s.profile.engine === e.engine), (s) => s.profile.model.id) ?? dim("none set up: add a profile for it"));
+  return rows;
+}
+
+/** Everything about one profile: how it runs. Its model's files are in the model's details. */
+export function detail(s: ProfileStatus, snap: Snapshot): Rows {
   const p = s.profile;
-  const rows: [string, string][] = [];
-  const add = (label: string, value: string | undefined) => value && rows.push([label, value]);
+  const { rows, add } = collect();
+  const m = snap.models.find((x) => x.model === p.model)!;
   // First, because the dashboard's list shows only a marker and this is where the word is.
   add("state", phase(s).label + (s.unit.since ? ` for ${ago(s.unit.since)}` : ""));
+  add("endpoint", endpoint(p));
+  add("model", `${p.model.id}  ${modelSummary(m)}`);
   add("engine", `${engineLabel(s)}  ${s.bin ? dim(s.bin) : red(`not installed (${p.engine.requires ?? p.engine.bin})`)}`);
-  add("model", p.model.id === p.id ? undefined : p.model.id);
-  add("context", p.context);
-  for (const f of s.files) add(f.key, f.size === null ? `${red("✗")} ${f.name} ${red("missing")}` : `${green("✓")} ${f.name} ${dim(gb(f.size))}`);
-  add("folder", p.model.dir);
-  add("from", huggingFace(p.model));
   if (missing(s).length && p.model.repo) add("download", `llmpick download ${p.id}`);
-  const bytes = need(s);
-  const memoryNote = s.fit === "too big" ? red("  more than this machine has") : s.fit === "tight" ? yellow("  tight: more than the GPU holds") : "";
-  if (bytes !== null) add("memory", `${gb(bytes)} of ${gb(snap.memory.total)}${memoryNote}`);
+  add("context", p.context);
   add("published", p.published && `${p.published} ${dim("tok/s")}`);
   add("measured", p.local && `${p.local} ${dim("tok/s here")}`);
-  add("endpoint", endpoint(p));
   // One option per line: it reads better than a wrapped line and survives a narrow terminal.
   add("command", [p.engine.bin, ...p.args].map((a) => (/[\s"'$]/.test(a) ? JSON.stringify(a) : a)).join(" ").replace(/ (?=-)/g, "\n  "));
   add("note", p.note);

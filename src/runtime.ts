@@ -401,7 +401,7 @@ export function plan(snap: Snapshot, s: ProfileStatus): Plan {
   if (!s.bin) return { kind: "blocked", why: `${p.engine.name} is not installed (looked for ${p.engine.requires ?? p.engine.bin})` };
   if (s.fit === "too big") {
     const gb = (b: number) => `${(b / 1e9).toFixed(1)} GB`;
-    return { kind: "blocked", why: `model ${m.id} is ${gb(need(s)!)}, more than this machine's ${gb(snap.memory.total)} of memory` };
+    return { kind: "blocked", why: `model ${m.id} is ${gb(need(s)!)}, more than this machine's ${(snap.memory.total / 2 ** 30).toFixed(1)} GB of memory` };
   }
   return { kind: "go", stops: live(snap).map((x) => x.profile.id) };
 }

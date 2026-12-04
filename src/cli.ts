@@ -8,9 +8,9 @@ import guide from "../AGENTS.md" with { type: "text" };
 import darwinProfiles from "../profiles.darwin.toml" with { type: "text" };
 import example from "../profiles.example.toml" with { type: "text" };
 import { version } from "../package.json";
-import { type Profile, UserError, configPath, loadConfig, resolve, search } from "./config";
+import { type Config, type Profile, UserError, configPath, loadConfig, resolve, search } from "./config";
 import { type ProfileStatus, type Snapshot, askVersions, attach, endpoint, freeSpace, huggingFace, live, logCommand, missing, noHf, plan, serve, snapshot, statusOf, stopAll, sync } from "./runtime";
-import { COLUMNS, ago, bold, detail, dim, engineLabel, harnessLine, memoryLine, mib, pad, phase, red, speed, stopQuestion, visible } from "./ui";
+import { COLUMNS, ago, bold, detail, dim, engineDetail, engineLabel, modelDetail, harnessLine, memoryLine, mib, pad, phase, red, speed, stopQuestion, visible } from "./ui";
 
 const HELP = `llmpick: choose which local model is served, and see and stop what is.
 
@@ -21,7 +21,9 @@ const HELP = `llmpick: choose which local model is served, and see and stop what
   llmpick restart             stop and start what is serving
   llmpick logs [profile]      server output; -f to follow, -n N for N lines
   llmpick ls [terms]          all profiles, or those matching the terms
-  llmpick show <profile>      one profile in full: files, speeds, command
+  llmpick show <id>           a profile in full; or a model (files, disk use, engines) or
+                              an engine (program, version, models); --model/--engine when
+                              a profile has the same id
   llmpick download <profile>  fetch the profile's missing model files
   llmpick init                write a starter profiles file to edit
   llmpick agents              print the guide for coding agents: commands, output, cautions
@@ -88,9 +90,23 @@ function printList(list: ProfileStatus[], json: boolean) {
   for (const s of list) console.log(`${phase(s).dot} ${pad(bold(s.profile.id), idW)}  ${pad(phase(s).label, 14)}  ${pad(speed(s), speedW)}  ${dim(engineLabel(s))}`);
 }
 
-function printDetail(snap: Snapshot, s: ProfileStatus) {
-  console.log(`${phase(s).dot} ${bold(s.profile.id)}`);
-  for (const [k, v] of detail(s, snap)) console.log(`  ${pad(dim(k), 10)} ${v.replaceAll("\n", "\n" + " ".repeat(13))}`);
+function printRows(title: string, rows: [string, string][]) {
+  console.log(title);
+  for (const [k, v] of rows) console.log(`  ${pad(dim(k), 10)} ${v.replaceAll("\n", "\n" + " ".repeat(13))}`);
+}
+
+/** `show`: a profile by id, else a model or an engine by id, else the one profile the words match. */
+function show(cfg: Config, snap: Snapshot, terms: string[]) {
+  const id = terms.join(" ");
+  const m = snap.models.find((x) => x.model.id === id);
+  const e = snap.engines.find((x) => x.engine.id === id);
+  if (!cfg.profiles.some((p) => p.id === id)) {
+    if (m) return printRows(`${bold(m.model.id)} ${dim("model")}`, modelDetail(m, snap));
+    if (e) return printRows(`${bold(e.engine.name)} ${dim("engine")}`, engineDetail(e, snap));
+  }
+  const s = statusOf(snap, resolve(cfg, terms));
+  printRows(`${phase(s).dot} ${bold(s.profile.id)}`, detail(s, snap));
+  if (m && m.model === s.profile.model) console.log(dim(`  Files and disk use: llmpick show --model ${m.model.id}`));
 }
 
 async function main() {
@@ -99,6 +115,8 @@ async function main() {
     options: {
       yes: { type: "boolean", short: "y", default: false },
       json: { type: "boolean", default: false },
+      model: { type: "boolean", default: false },
+      engine: { type: "boolean", default: false },
       follow: { type: "boolean", short: "f", default: false },
       lines: { type: "string", short: "n", default: "60" },
       help: { type: "boolean", short: "h", default: false },
@@ -163,7 +181,16 @@ async function main() {
     }
     case "show": {
       const snap = await snapshot(cfg);
-      return printDetail(snap, statusOf(snap, resolve(cfg, terms)));
+      if (flags.model || flags.engine) {
+        const id = terms.join(" ");
+        const m = flags.model && snap.models.find((x) => x.model.id === id);
+        const e = flags.engine && snap.engines.find((x) => x.engine.id === id);
+        if (m) return printRows(`${bold(m.model.id)} ${dim("model")}`, modelDetail(m, snap));
+        if (e) return printRows(`${bold(e.engine.name)} ${dim("engine")}`, engineDetail(e, snap));
+        const ids = flags.model ? snap.models.map((x) => x.model.id) : snap.engines.map((x) => x.engine.id);
+        throw new UserError(`No ${flags.model ? "model" : "engine"} "${id}". ${flags.model ? "Models" : "Engines"}: ${ids.join(", ")}`);
+      }
+      return show(cfg, snap, terms);
     }
     case "start":
       return start(resolve(cfg, terms), false);

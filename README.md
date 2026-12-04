@@ -126,7 +126,9 @@ llmpick start <profile>     serve it; stops whatever llmpick is serving first
 llmpick restart             stop and start what is serving
 llmpick logs [profile]      server output; -f to follow, -n N for N lines
 llmpick ls [terms]          all profiles, or those matching the terms (a model, an engine)
-llmpick show <profile>      one profile in full: files, memory, speeds, command
+llmpick show <id>           a profile (how it runs), a model (files, disk use, engines)
+                            or an engine (program, version, models); --model or --engine
+                            when a profile has the same id
 llmpick download <profile>  fetch the profile's missing model files
 llmpick init                write a starter profiles file to edit
 llmpick agents              print the guide for coding agents
@@ -158,7 +160,7 @@ port = 18080
 args = ["-m", "{weights}", "-c", "32768", "--host", "127.0.0.1", "--port", "{port}"]
 ```
 
-Then `llmpick show qwen3-14b-q4` to check it, `llmpick download qwen3-14b-q4` to fetch the
+Then `llmpick show qwen3-14b-q4` to check it (`--model` for its files and disk use), `llmpick download qwen3-14b-q4` to fetch the
 files, and `llmpick start qwen3-14b-q4`. `llmpick ls qwen3-14b` lists every engine set up for that
 model, and `llmpick ls llamacpp` every model on that engine. A profile file written before
 `[models]` existed, with `dir`, `repo` and `files` on the profile, still works. Its inline
@@ -168,7 +170,7 @@ Leave out `files` to use all of `dir` as one model (for example, an MLX model fo
 If you omit `repo`, put the files there yourself before starting the profile.
 
 A model bigger than the machine's memory (RAM, plus VRAM on Linux) is `won't fit` and does not
-start. One that fits the machine but not the GPU's share is marked tight in `show`: it may run
+start. One that fits the machine but not the GPU's share is marked tight in `show --model`: it may run
 partly on the CPU, or fail to load. The check uses the files' size only, not the context.
 
 Only facts that cannot be checked go in the file. Whether an engine is installed, files are

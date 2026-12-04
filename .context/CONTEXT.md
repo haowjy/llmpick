@@ -147,8 +147,11 @@ it, serve something else, and occasionally look into one profile.
   profile uses is listed with `no engine set up` or `no model set up` and can be found by its own
   name in the filter. Rows sit four columns in (cursor, marker) and
   share one name column, capped and cut with `…`, so the state column never moves.
-- **Details** of the selected pairing (files, folder, speeds, command) are hidden. `space` or `i` swaps
-  the pairings for them in the same place (scrollable with `↑↓`), and `space`, `i` or `esc` swaps back.
+- **Details** follow the cursor and are hidden until asked for: on a model, its files, size on
+  disk, folder, Hugging Face page, fit and the engines set up for it; on an engine, its program,
+  full version and models; on a pairing, how it runs (state, endpoint, model and engine in one
+  line each, context, speeds, command). `llmpick show` prints the same three. `space` or `i` swaps
+  the list for them in the same place (scrollable with `↑↓`), and `space`, `i` or `esc` swaps back.
 - **Bottom two lines:** a question (with `y yes  n no` kept visible on the right while long
   questions wrap), filter input, progress or result, then the keys. Every key keeps its
   position; one that does nothing right now is dimmed, and `enter` names its current action

@@ -15,7 +15,8 @@ the repository, <https://github.com/haowjy/llmpick>: `.context/CONTEXT.md` and
 | see what is serving and get its address | `llmpick status --json` |
 | use the serving model from pi or opencode | pick the model `llmpick/local` |
 | list what could be served | `llmpick ls --json` |
-| inspect one profile's files, memory and command | `llmpick show <profile>` |
+| inspect how one profile runs (state, endpoint, command) | `llmpick show <profile>` |
+| a model's files, disk use, fit and engines; an engine's program, version and models | `llmpick show --model <id>`, `llmpick show --engine <id>` |
 | find profiles for a model, or for an engine | `llmpick ls <model or engine>` |
 | serve a profile | `llmpick start <profile>` |
 | stop serving | `llmpick stop` |
