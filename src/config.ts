@@ -66,7 +66,8 @@ export type Harness = {
   entry: object;
 };
 
-export type Config = { profiles: Profile[]; harnesses: Harness[] };
+/** Every engine and model in the file, in its order, including those no profile uses; a profile written before [models] adds its own model. */
+export type Config = { engines: Engine[]; models: Model[]; profiles: Profile[]; harnesses: Harness[] };
 
 export class UserError extends Error {}
 
@@ -136,10 +137,12 @@ export function loadConfig(): Config {
     const engine = engines.get(p.engine) ?? bad(where, `names an unknown engine "${p.engine}"`);
     if (!Number.isInteger(p.port)) bad(where, "needs an integer `port`");
     if (!Array.isArray(p.args)) bad(where, "needs `args` as a list");
+    if (p.model === undefined && models.has(id)) bad(where, `carries its own files but shares its id with model "${id}"; name that model with \`model =\` instead`);
+    if (p.model === undefined) models.set(id, readModel(where, id, p, false));
     const inline = ["dir", "files", "repo"].filter((k) => p[k] !== undefined);
     // A profile written before [models] existed carries its model itself; it still loads.
     const model =
-      p.model === undefined ? readModel(where, id, p, false)
+      p.model === undefined ? models.get(id)!
       : inline.length ? bad(where, `names model "${p.model}" and also has ${inline.join(", ")}; those belong on the model`)
       : (models.get(p.model) ?? bad(where, `names an unknown model "${p.model}"`));
     const values: Record<string, string> = { port: String(p.port), dir: model.dir };
@@ -169,7 +172,7 @@ export function loadConfig(): Config {
     for (const k of names(h.entry)) if (!(SERVED as string[]).includes(k)) bad(where, `uses {${k}} in entry, which is not one of ${SERVED.join(", ")}`);
     return { name, dir: h.dir, files: h.files, at: h.at, model: h.model, entry: h.entry };
   });
-  return { profiles, harnesses };
+  return { engines: [...engines.values()], models: [...models.values()], profiles, harnesses };
 }
 
 function haystack(p: Profile): string {

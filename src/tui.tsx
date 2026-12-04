@@ -1,15 +1,20 @@
 // The dashboard: what is serving on top, the profiles below, one key per action.
-// The profile list and one profile's details share the same place; i switches between them.
+// The profiles are listed under their model or under their engine (tab switches), so a writer
+// picks a model then one of its engines, or an engine then one of its models.
+// The list and one profile's details share the same place; i switches between them.
 // Lines put what matters first, so a narrow terminal cuts the least important text.
 
 import { useEffect, useRef, useState } from "react";
 import { Box, Text, render, useApp, useInput, useWindowSize } from "ink";
 import Spinner from "ink-spinner";
 import { type Config, search } from "./config";
-import { type ProfileStatus, type Snapshot, attach, endpoint, huggingFace, isLive, live, logCommand, missing, noHf, plan, serve, snapshot, stopAll, sync } from "./runtime";
-import { COLUMNS, ago, detail, dim, engineLabel, harnessLine, memoryLine, mib, pad, phase, speed, stopQuestion, visible } from "./ui";
+import { type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, attach, endpoint, huggingFace, isLive, live, logCommand, missing, noHf, plan, serve, snapshot, stopAll, sync } from "./runtime";
+import { ago, detail, dim, engineLabel, gb, harnessLine, memoryLine, mib, pad, phase, speed, stopQuestion, visible } from "./ui";
 
 type Flash = { text: string; error: boolean };
+type View = "model" | "engine";
+/** A heading names a model or an engine; the pairings under it are the rows the cursor moves over. */
+type Group = { key: string; title: string; state: string; faint: boolean; rows: ProfileStatus[] };
 type Ask = { text: string; yes: () => void };
 
 /** A bordered region. One that may `clip` gives up its last rows when the terminal is too short. */
@@ -25,14 +30,15 @@ function Panel(props: { title: string; right?: string; color?: string; clip?: bo
   );
 }
 
-/** How full the card is, and how much of that is not llmpick's. Sheds its parts as the terminal narrows. */
+/** How full the memory models load into is (the card, or a Mac's unified memory), and how much of that is not llmpick's. Sheds its parts as the terminal narrows. */
 function GpuMeter({ gpu, mine, room }: { gpu: Snapshot["gpu"]; mine: number; room: number }) {
   if (!gpu) return <Text dimColor>no GPU reading</Text>;
+  const label = gpu.kind === "unified" ? "memory" : "GPU";
   const cells = room >= 70 ? 16 : 8;
   const full = Math.round((gpu.used / gpu.total) * cells);
   return (
     <Text wrap="truncate-end">
-      <Text dimColor>{room >= 96 && gpu.used > mine ? `${mib(gpu.used - mine)} used by other programs   ` : ""}GPU </Text>
+      <Text dimColor>{room >= 96 && gpu.used > mine ? `${mib(gpu.used - mine)} used by other programs   ` : ""}{label} </Text>
       {room >= 44 ? <Text color={gpu.used / gpu.total > 0.9 ? "yellow" : "green"}>{"█".repeat(full)}</Text> : null}
       {room >= 44 ? <Text dimColor>{"░".repeat(cells - full)} </Text> : null}
       <Text>{mib(gpu.used)} of {mib(gpu.total)}</Text>
@@ -50,14 +56,38 @@ function Key({ k, what, off }: { k: string; what: string; off?: boolean }) {
   );
 }
 
+function modelState(m: ModelStatus): { state: string; faint: boolean } {
+  const size = m.files.every((f) => f.size !== null) && m.files.length ? gb(m.files.reduce((sum, f) => sum + f.size!, 0)) : "";
+  if (m.files.some((f) => f.size === null)) return { state: "not downloaded", faint: true };
+  if (m.fit === "too big") return { state: `${size}  won't fit`, faint: true };
+  return { state: m.fit === "tight" ? `${size}  tight` : size, faint: false };
+}
+
+function groups(snap: Snapshot, view: View, matches: Set<string>, filtered: boolean): Group[] {
+  const shown = (rows: ProfileStatus[], text: string) =>
+    rows.filter((s) => matches.has(s.profile.id)).length || (!filtered && !rows.length) || (filtered && !rows.length && matches.has(text));
+  const out: Group[] =
+    view === "model"
+      ? snap.models.map((m) => ({ key: m.model.id, title: m.model.id, ...modelState(m), rows: snap.profiles.filter((s) => s.profile.model === m.model) }))
+      : snap.engines.map((e: EngineStatus) => ({
+          key: e.engine.id,
+          title: `${e.engine.name} ${e.engine.version}`.trim(),
+          state: e.bin ? "" : `not installed (${e.engine.requires ?? e.engine.bin})`,
+          faint: !e.bin,
+          rows: snap.profiles.filter((s) => s.profile.engine === e.engine),
+        }));
+  return out.filter((g) => shown(g.rows, g.key)).map((g) => ({ ...g, rows: g.rows.filter((s) => matches.has(s.profile.id)) }));
+}
+
 function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const { exit, suspendTerminal } = useApp();
   const { columns, rows } = useWindowSize();
   const [snap, setSnap] = useState(first);
-  const [selected, setSelected] = useState(cfg.profiles[0].id);
+  const [selected, setSelected] = useState(first.profiles[0].profile.id);
   const [filter, setFilter] = useState("");
   const [filtering, setFiltering] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
+  const [view, setView] = useState<View>("model");
   const [flash, setFlash] = useState<Flash | null>(first.problems.length ? { text: `Harness not updated: ${first.problems[0]}`, error: true } : null);
   const [ask, setAsk] = useState<Ask | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -75,7 +105,8 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   }, []);
 
   const matches = new Set(search(cfg, filter.split(/\s+/)).map((p) => p.id));
-  const list = snap.profiles.filter((s) => matches.has(s.profile.id));
+  const grouped = groups(snap, view, matches, !!filter.trim());
+  const list = grouped.flatMap((g) => g.rows); // in the order shown, for the cursor
   const cur: ProfileStatus | undefined = list.find((s) => s.profile.id === selected) ?? list[0];
   const serving = live(snap);
   const todo = cur && plan(snap, cur);
@@ -185,6 +216,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     if (input === "q") return exit();
     if (input === "/") return (setDetailOpen(false), setFiltering(true));
     if (input === "i") return setDetailOpen(!detailOpen);
+    if (key.tab) return setView(view === "model" ? "engine" : "model");
     if (working.current) return;
     if (key.return && cur) return start(cur);
     if (input === "s") return stopServing();
@@ -192,31 +224,19 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     if (input === "l" && cur) handOff(logCommand(cur.profile.id, 200, true), `Output of ${cur.profile.id}. Ctrl-C returns to llmpick.`, false);
   });
 
-  const idW = Math.max(COLUMNS.id.length, ...snap.profiles.map((s) => s.profile.id.length));
   const width = Math.min(columns, 120);
-  // The list shows no state word: the marker and a dimmed row carry it, and details spell it out.
-  // After the id come these columns, most important first. Each is as wide as its longest value and may have a
-  // shorter form; one that still does not fit is left out with everything after it, so nothing is cut mid-word.
-  const optional: { label: string; forms: ((s: ProfileStatus) => string)[]; dim?: true }[] = [
-    { label: COLUMNS.speed, forms: [speed] },
-    { label: COLUMNS.engine, forms: [engineLabel, (s) => s.profile.engine.name], dim: true },
-  ];
-  const shown: { label: string; text: (s: ProfileStatus) => string; w: number; dim?: true }[] = [];
-  let room = width - 4 - (4 + idW);
-  for (const c of optional) {
-    if (snap.profiles.every((s) => !c.forms[0](s))) continue; // nothing to show under this label
-    const fit = c.forms.map((text) => ({ text, w: Math.max(c.label.length, ...snap.profiles.map((s) => visible(text(s)))) })).find((f) => room >= 3 + f.w);
-    if (!fit) break;
-    shown.push({ label: c.label, dim: c.dim, ...fit });
-    room -= 3 + fit.w;
-  }
+  // Under a model a row names the engine; under an engine, the model. Then the speed, then the
+  // profile's id when it is not the model's, so a narrow terminal cuts the least important first.
+  const rowName = (s: ProfileStatus) => (view === "model" ? s.profile.engine.name : s.profile.model.id);
+  const nameW = Math.max(0, ...list.map((s) => visible(rowName(s))));
+  const speedW = Math.max(0, ...list.map((s) => visible(speed(s))));
   const startable = !!cur && !isLive(cur) && todo?.kind !== "blocked";
 
   return (
     <Box flexDirection="column" width={width} height={rows}>
       <Box justifyContent="space-between" paddingX={2} flexShrink={0}>
         <Box flexShrink={0} marginRight={2}><Text bold>llmpick</Text></Box>
-        <GpuMeter gpu={snap.gpu} mine={serving.reduce((sum, s) => sum + (s.vram ?? 0), 0)} room={width} />
+        <GpuMeter gpu={snap.gpu} mine={serving.reduce((sum, s) => sum + (s.vram ?? (snap.gpu?.kind === "unified" ? (s.unit.ram ?? 0) / 2 ** 20 : 0)), 0)} room={width} />
       </Box>
 
       <Panel title="Serving" color={serving.length ? "green" : undefined}>
@@ -246,20 +266,27 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
           ))}
         </Panel>
       ) : (
-        <Panel title="Profiles" right={filtering ? `/${filter}▏` : filter ? `/${filter}` : ""}>
-          {!list.length ? <Text dimColor>No profile matches.</Text> : null}
-          <Text dimColor wrap="truncate-end">
-            {"    "}{pad(COLUMNS.id, idW)}{shown.map((c) => `   ${pad(c.label, c.w)}`).join("")}
-          </Text>
-          {list.map((s) => {
-            const on = s === cur;
-            return (
-              <Text key={s.profile.id} wrap="truncate-end" dimColor={phase(s).faint}>
-                <Text color="cyan">{on ? "❯" : " "}</Text> {phase(s).dot} <Text bold={on}>{pad(s.profile.id, idW)}</Text>
-                {shown.map((c) => <Text key={c.label} dimColor={c.dim}>{`   ${pad(c.text(s), c.w)}`}</Text>)}
+        <Panel title={view === "model" ? "Models" : "Engines"} right={filtering ? `/${filter}▏` : filter ? `/${filter}` : `tab: by ${view === "model" ? "engine" : "model"}`}>
+          {!grouped.length ? <Text dimColor>Nothing matches.</Text> : null}
+          {grouped.map((g) => (
+            <Box key={g.key} flexDirection="column" flexShrink={0}>
+              <Text wrap="truncate-end" dimColor={g.faint}>
+                <Text bold>{g.title}</Text>
+                <Text dimColor>{g.state ? `   ${g.state}` : ""}{g.rows.length ? "" : `   no ${view === "model" ? "engine" : "model"} set up`}</Text>
               </Text>
-            );
-          })}
+              {g.rows.map((s) => {
+                const on = s === cur;
+                const id = s.profile.id === s.profile.model.id ? "" : s.profile.id;
+                return (
+                  <Text key={s.profile.id} wrap="truncate-end" dimColor={phase(s).faint}>
+                    <Text color="cyan">{on ? "❯" : " "}</Text> {phase(s).dot} <Text bold={on}>{pad(rowName(s), nameW)}</Text>
+                    {speedW ? `   ${pad(speed(s), speedW)}` : ""}
+                    <Text dimColor>{id ? `   ${id}` : ""}</Text>
+                  </Text>
+                );
+              })}
+            </Box>
+          ))}
         </Panel>
       )}
 
@@ -281,6 +308,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
           <Key k="r" what="restart" off={!serving.length} />
           <Key k="l" what="logs" />
           <Key k="i" what={detailOpen ? "list" : "details"} />
+          <Key k="tab" what={view === "model" ? "by engine" : "by model"} off={detailOpen} />
           <Key k="/" what="filter" />
           <Key k="q" what="quit" />
         </Text>

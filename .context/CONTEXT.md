@@ -119,7 +119,7 @@ A profile's state has one vocabulary (`serving`, `loading`, `available`, `not do
 output, the dashboard and `--json`.
 
 One poll costs the supervisor query (`systemctl show` on Linux, one `launchctl print` per
-profile on macOS), two `nvidia-smi` queries when that tool exists, one HTTP request per
+profile on macOS), two `nvidia-smi` queries when that tool exists (one `vm_stat` on macOS), one HTTP request per
 running profile, and a read of each harness config file.
 
 ## The dashboard
@@ -127,13 +127,20 @@ running profile, and a read of each harness config file.
 People open it for four things, most often first: see what is serving and its address, stop
 it, serve something else, and occasionally look into one profile.
 
-- **Top line:** how full the card is, and how much of that belongs to other programs.
+- **Top line:** how full the memory models load into is, and how much of that belongs to other
+  programs: the card's VRAM on Linux, the unified memory on a Mac (used counted as Activity
+  Monitor does: app memory, wired and compressed).
 - **Serving:** the one thing running: its address, how long it has been up, and where its
   memory is (VRAM, RAM, swap, and files the kernel has cached). Always three lines, so the list
   below does not move when a server starts or stops.
-- **Profiles:** one row each: a marker, id, headline speed and engine. The marker says by shape
-  whether it is running (●), can be started (○), cannot yet (·) or crashed (✗); the list has no
-  state word, which is in the details.
+- **Models / Engines:** the profiles grouped under their model, or under their engine; `tab`
+  switches. So one picks a model and then one of its engines, or an engine and then one of its
+  models. A heading gives the model's size (or `not downloaded`, `won't fit`, tight) or whether
+  the engine is installed; an engine or model no profile uses is a heading with nothing under it.
+  Under a model a row names the engine, under an engine the model, then the headline speed, then
+  the profile id when it differs from the model id. The cursor moves over rows, not headings.
+  The marker says by shape whether a profile is running (●), can be started (○), cannot yet (·)
+  or crashed (✗); the list has no state word, which is in the details.
 - **Details** of the selected profile (files, folder, speeds, command) are hidden. `i` swaps
   the list for them in the same place, and `i` or `esc` swaps back.
 - **Bottom two lines:** a question, progress or result, then the keys. Every key keeps its
@@ -162,10 +169,10 @@ dashboard leaves the server running and says so on exit.
   `model` field of each request. It can be built on `plan` and `serve` if that becomes wanted.
 - **Engines and models are two lists; a profile is the pairing.** People choose from either
   side ("I have this GGUF", "I want llama.cpp"), so `ls` searches engine and model ids as well as
-  the profile's, and stays one list of profiles. A model is files, not a family name: the GGUF and
+  the profile's, and the dashboard lists profiles under their model or their engine. A model is files, not a family name: the GGUF and
   the MLX weights of one model are two `[models]` rows. There is no separate pairing table, because
-  the arguments belong to the pairing and the profile already holds them. An engine that no
-  profile uses appears nowhere; init gives each engine it recommends a profile.
+  the arguments belong to the pairing and the profile already holds them. An engine or model no
+  profile uses shows only in the dashboard, as a heading; `ls` lists profiles.
 - **A model with no `files` is the whole repo.** MLX and safetensors models are folders, not one
   file. Such a folder counts as downloaded when it holds something besides `.cache` and `hf` left
   no `.incomplete` file in it. A split GGUF lists every part in `files`, since checking only the

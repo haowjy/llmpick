@@ -67,7 +67,7 @@ port.
   "serving": [{ "id": "…", "engine": "…", "model": "…", "state": "serving", "endpoint": "http://127.0.0.1:8080/v1",
                 "pid": 1234, "since": 1795641495, "vram_mib": 21296, "harnesses": [{ "name": "pi", "model": "llmpick/local" }] }],
   "crashed": ["…"],
-  "gpu": { "used": 21710, "total": 24576, "apps": [{ "pid": 1234, "used": 21296, "name": "…" }] },
+  "gpu": { "kind": "vram", "used": 21710, "total": 24576, "apps": [{ "pid": 1234, "used": 21296, "name": "…" }] },
   "problems": []
 }
 ```
@@ -78,8 +78,10 @@ port.
   use in each.
 - `problems` lists harness configs llmpick could not update, one sentence each. It is empty
   when all is well.
-- `since` is when the server started, in Unix seconds. `gpu` figures are MiB; `gpu` is `null`
-  when there is no `nvidia-smi`.
+- `since` is when the server started, in Unix seconds. `gpu` figures are MiB; `gpu` is the memory models
+  load into: `kind` is `vram` for an NVIDIA card (from `nvidia-smi`) or `unified` for a Mac's
+  memory, which every program shares (then `apps` is empty). `gpu` is `null` on Linux without
+  `nvidia-smi`.
 - `crashed` lists profiles whose last run exited with an error. `llmpick logs <id>` shows why.
 - `gpu.apps` includes programs llmpick did not start. A large entry that is not in `serving`
   means the card is in use by something else.

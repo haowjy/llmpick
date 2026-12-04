@@ -9,7 +9,7 @@
 import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
 import { basename, join, relative } from "node:path";
-import { type Config, type Harness, type Model, type ModelFile, type Profile, type Served, UserError } from "./config";
+import { type Config, type Engine, type Harness, type Model, type ModelFile, type Profile, type Served, UserError } from "./config";
 import { connect, connected, variables } from "./harness";
 
 const READY_TIMEOUT_SECONDS = 900;
@@ -56,8 +56,30 @@ export type ProfileStatus = {
   profile: Profile;
   unit: Unit;
   healthy: boolean;
-  bin: string | null; // resolved engine binary, null when not installed
-  /** The model's files, or for a whole repo its folder; size in bytes, null when not (fully) downloaded. */
+  bin: string | null; // its engine's, from `engines`
+  files: ModelStatus["files"]; // its model's, from `models`
+  fit: ModelStatus["fit"];
+  vram: number | null; // MiB held by the unit's main process
+  harnesses: Harness[]; // harnesses whose entry points at this profile now
+};
+
+/**
+ * The memory models load into: an NVIDIA card's VRAM (from nvidia-smi), or on Apple Silicon the
+ * unified memory the GPU shares with everything else (from vm_stat). Null when neither is there.
+ */
+export type Gpu = {
+  kind: "vram" | "unified";
+  used: number; // MiB
+  total: number;
+  /** Programs holding VRAM. Empty for unified memory, which every program shares. */
+  apps: { pid: number; used: number; name: string }[];
+};
+
+export type EngineStatus = { engine: Engine; bin: string | null }; // bin: resolved, null when not installed
+
+export type ModelStatus = {
+  model: Model;
+  /** Its files, or for a whole repo its folder; size in bytes, null when not (fully) downloaded. */
   files: (ModelFile & { size: number | null })[];
   /**
    * How the downloaded model compares with this machine's memory: `too big` for all of it (no
@@ -65,14 +87,6 @@ export type ProfileStatus = {
    * Null until it is downloaded. Weights only: the context's memory is left to the margin.
    */
   fit: "fits" | "tight" | "too big" | null;
-  vram: number | null; // MiB held by the unit's main process
-  harnesses: Harness[]; // harnesses whose entry points at this profile now
-};
-
-export type Gpu = {
-  used: number; // MiB
-  total: number;
-  apps: { pid: number; used: number; name: string }[];
 };
 
 /** Bytes a model can be loaded into: `total` is RAM plus the card's VRAM; `gpu` is what the GPU alone holds (Metal's share of unified memory on a Mac), null when there is no GPU llmpick can see. */
@@ -80,6 +94,9 @@ export type Memory = { total: number; gpu: number | null };
 
 export type Snapshot = {
   profiles: ProfileStatus[];
+  /** Every engine and model in the file, in its order, with or without a profile. */
+  engines: EngineStatus[];
+  models: ModelStatus[];
   gpu: Gpu | null;
   memory: Memory;
   /** Harness configs `sync` could not bring in line, one line each. Empty from a plain `snapshot`. */
@@ -98,9 +115,8 @@ async function run(cmd: string[]): Promise<{ code: number; out: string; err: str
  * command fails, hangs or prints nothing keeps the version typed in the file.
  */
 export async function askVersions(cfg: Config): Promise<Config> {
-  const engines = [...new Set(cfg.profiles.map((p) => p.engine))];
   await Promise.all(
-    engines.map(async (e) => {
+    cfg.engines.map(async (e) => {
       if (!e.versionCommand) return;
       try {
         const p = Bun.spawn(e.versionCommand, { stdin: "ignore", stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(2000) });
@@ -217,18 +233,28 @@ async function healthy(p: Profile): Promise<boolean> {
   }
 }
 
+/** Unified memory in use, counted as Activity Monitor does: app memory, wired, and compressed. */
+async function unified(): Promise<Gpu | null> {
+  const { out, code } = await run(["vm_stat"]);
+  if (code !== 0) return null;
+  const page = Number(out.match(/page size of (\d+) bytes/)?.[1] ?? 16384);
+  const pages = (what: string) => Number(out.match(new RegExp(`^${what}:\\s+(\\d+)`, "m"))?.[1] ?? 0);
+  const used = pages("Anonymous pages") - pages("Pages purgeable") + pages("Pages wired down") + pages("Pages occupied by compressor");
+  return { kind: "unified", used: Math.round((used * page) / MIB), total: Math.round(totalmem() / MIB), apps: [] };
+}
+
 async function gpu(): Promise<Gpu | null> {
+  if (host() === "darwin") return unified();
   if (!Bun.which("nvidia-smi")) return null;
   const query = (what: string) => run(["nvidia-smi", `--query-${what}`, "--format=csv,noheader,nounits"]);
   const [mem, apps] = await Promise.all([query("gpu=memory.used,memory.total"), query("compute-apps=pid,used_memory,process_name")]);
   if (mem.code !== 0) return null;
   const cells = (text: string) => text.trim().split("\n").filter(Boolean).map((l) => l.split(",").map((s) => s.trim()));
   const [used, total] = cells(mem.out)[0].map(Number);
-  return { used, total, apps: cells(apps.out).map(([pid, mib, name]) => ({ pid: Number(pid), used: Number(mib), name })) };
+  return { kind: "vram", used, total, apps: cells(apps.out).map(([pid, mib, name]) => ({ pid: Number(pid), used: Number(mib), name })) };
 }
 
-function resolveBin(p: Profile): string | null {
-  const e = p.engine;
+function resolveBin(e: Engine): string | null {
   if (e.requires && !existsSync(e.requires)) return null;
   return e.bin.includes("/") ? (existsSync(e.bin) ? e.bin : null) : Bun.which(e.bin);
 }
@@ -255,7 +281,7 @@ function onDisk(m: Model): (ModelFile & { size: number | null })[] {
 
 /** Metal lets the GPU wire about 75% of unified memory by default; llama.cpp maps the model file, so its size counts against that. */
 function memory(g: Gpu | null): Memory {
-  if (host() === "darwin") return { total: totalmem(), gpu: Math.round(totalmem() * 0.75) };
+  if (g?.kind === "unified") return { total: totalmem(), gpu: Math.round(totalmem() * 0.75) };
   return { total: totalmem() + (g ? g.total * MIB : 0), gpu: g ? g.total * MIB : null };
 }
 
@@ -268,23 +294,28 @@ function fit(files: { size: number | null }[], mem: Memory): ProfileStatus["fit"
 export async function snapshot(cfg: Config): Promise<Snapshot> {
   const [g, us] = await Promise.all([gpu(), units(cfg.profiles.map((p) => p.id))]);
   const mem = memory(g);
+  const engines = cfg.engines.map((engine): EngineStatus => ({ engine, bin: resolveBin(engine) }));
+  const models = cfg.models.map((model): ModelStatus => {
+    const files = onDisk(model);
+    return { model, files, fit: fit(files, mem) };
+  });
   const profiles = await Promise.all(
     cfg.profiles.map(async (profile): Promise<ProfileStatus> => {
       const unit = us.get(profile.id)!;
-      const files = onDisk(profile.model);
+      const m = models.find((x) => x.model === profile.model)!;
       return {
         profile,
         unit,
         healthy: unit.state === "running" && (await healthy(profile)),
-        bin: resolveBin(profile),
-        files,
-        fit: fit(files, mem),
-        vram: g?.apps.find((a) => a.pid === unit.pid)?.used ?? null,
+        bin: engines.find((x) => x.engine === profile.engine)!.bin,
+        files: m.files,
+        fit: m.fit,
+        vram: g?.apps.find((a) => a.pid === unit.pid)?.used ?? null, // unified memory has no per-program figure; `unit.ram` is it
         harnesses: unit.state === "running" ? connected(cfg.harnesses, endpoint(profile)) : [],
       };
     }),
   );
-  return { profiles, gpu: g, memory: mem, problems: [] };
+  return { profiles, engines, models, gpu: g, memory: mem, problems: [] };
 }
 
 export const endpoint = (p: Profile) => `http://127.0.0.1:${p.port}/v1`;

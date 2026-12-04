@@ -73,7 +73,7 @@ function printStatus(snap: Snapshot, json: boolean) {
 
   const g = snap.gpu;
   if (!g) return;
-  console.log(`\nGPU  ${mib(g.used)} of ${mib(g.total)} in use`);
+  console.log(`\n${g.kind === "unified" ? "Memory" : "GPU"}  ${mib(g.used)} of ${mib(g.total)} in use${g.kind === "unified" ? dim("  (unified: the GPU shares it with every program)") : ""}`);
   for (const a of g.apps) {
     const ours = serving.find((s) => s.unit.pid === a.pid);
     console.log(`     ${pad(mib(a.used), 8)} ${a.name.split("/").pop()} (pid ${a.pid})${ours ? dim(`  ${ours.profile.id}`) : ""}`);

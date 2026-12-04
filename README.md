@@ -12,20 +12,23 @@ swaps to another when you ask.
   llmpick                                        GPU ██████████████░░ 21.2 GB of 24.0 GB
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
 │ Serving                                                                                │
-│ ● inkling-nvfp4q8   serving for 4m   llamAmpere v0.7.5                                 │
+│ ● qwen3-32b-q4   serving for 4m   llama.cpp b12359                                     │
 │   http://127.0.0.1:18080/v1   llmpick/local in pi, opencode                            │
 │   20.8 GB VRAM   0.8 GB RAM   10.3 GB file cache                                       │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
 ╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ Profiles                                                                               │
-│     profile           tok/s       engine                                               │
-│ ❯ ● inkling-nvfp4q8   118         llamAmpere v0.7.5                                    │
-│   · inkling-ai4       189 pub     llamAmpere v0.7.5                                    │
-│   · inkling-sq20      41-70 pub   Strata latest                                        │
+│ Models                                                                  tab: by engine │
+│ qwen3-14b-q4   9.0 GB                                                                  │
+│   ○ llama.cpp   60 pub                                                                 │
+│   · vllm        95 pub   qwen3-14b-q4-vllm                                             │
+│ qwen3-32b-q4   19.8 GB                                                                 │
+│ ❯ ● llama.cpp   38                                                                     │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
 
-  ↑↓ move   enter start   s stop   r restart   l logs   i details   / filter   q quit
+  ↑↓ move   enter start   s stop   r restart   l logs   i details   tab by engine   / filter   q quit
 ```
+
+On a Mac the top line shows unified memory instead: `memory ████░░ 11.6 GB of 48.0 GB`.
 
 ## Why
 
