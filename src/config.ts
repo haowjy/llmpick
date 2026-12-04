@@ -23,17 +23,16 @@ export type Engine = {
 
 export type ModelFile = { key: string; name: string; path: string };
 
-/** Weights on disk: named files in `dir`, or with no files and a repo, the whole repo in `dir`. */
+/** Weights on disk: named files in `dir`, or the whole repo in `dir`. */
 export type Model = {
   id: string;
   dir: string;
   /** Hugging Face repo to download from. */
   repo?: string;
   files: ModelFile[];
+  /** `dir` is the whole repo (MLX, safetensors): a [models] entry with a repo and no files. */
+  whole: boolean;
 };
-
-/** Whether the model is a whole repo folder (MLX, safetensors) rather than named files. */
-export const wholeRepo = (m: Model) => !m.files.length && !!m.repo;
 
 /** One thing to serve: an engine, the model it loads, a port and the engine's arguments. */
 export type Profile = {
@@ -113,18 +112,21 @@ export function loadConfig(): Config {
     });
   }
 
-  const readModel = (where: string, id: string, m: any): Model => {
+  // `own` is a [models] entry. On a profile written before [models], a repo with no files meant
+  // nothing to check, not a whole repo, and needed no dir; it keeps that meaning.
+  const readModel = (where: string, id: string, m: any, own: boolean): Model => {
     const dir: string = expandHome(m.dir ?? "");
     const files: ModelFile[] = Object.entries<any>(m.files ?? {}).map(([key, name]) => ({
       key,
       name: String(name),
       path: join(dir, String(name)),
     }));
-    if ((files.length || m.repo) && !dir) bad(where, "needs `dir`, the folder its files are in");
-    return { id, dir, repo: m.repo, files };
+    const whole = own && !files.length && !!m.repo;
+    if ((files.length || whole) && !dir) bad(where, "needs `dir`, the folder its files are in");
+    return { id, dir, repo: m.repo, files, whole };
   };
   const models = new Map<string, Model>();
-  for (const [id, m] of Object.entries<any>(raw.models ?? {})) models.set(id, readModel(`models.${id}`, id, m));
+  for (const [id, m] of Object.entries<any>(raw.models ?? {})) models.set(id, readModel(`models.${id}`, id, m, true));
 
   const profiles: Profile[] = [];
   for (const [id, p] of Object.entries<any>(raw.profiles ?? {})) {
@@ -137,7 +139,7 @@ export function loadConfig(): Config {
     const inline = ["dir", "files", "repo"].filter((k) => p[k] !== undefined);
     // A profile written before [models] existed carries its model itself; it still loads.
     const model =
-      p.model === undefined ? readModel(where, id, p)
+      p.model === undefined ? readModel(where, id, p, false)
       : inline.length ? bad(where, `names model "${p.model}" and also has ${inline.join(", ")}; those belong on the model`)
       : (models.get(p.model) ?? bad(where, `names an unknown model "${p.model}"`));
     const values: Record<string, string> = { port: String(p.port), dir: model.dir };

@@ -93,7 +93,7 @@ is the same word the text output and the dashboard show:
 |---|---|
 | `serving` | Running and answering its health check. Safe to send requests. |
 | `loading` | Running but not answering yet. Wait. |
-| `starting`, `stopping` | systemd is launching or ending it. |
+| `starting`, `stopping` | systemd is launching or ending it (Linux only). |
 | `available` | Not running; `llmpick start` would work. |
 | `not downloaded` | Model files are missing; `llmpick download` fetches them, and `show` names the Hugging Face page. |
 | `won't fit` | The model is bigger than this machine's memory. It cannot be started. |

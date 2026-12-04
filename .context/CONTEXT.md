@@ -33,8 +33,10 @@ makes it describe the serving profile. There are two writers, each for one event
 
 - **The server answered.** `serve` writes the entry as its last step, so a switch rewrites it.
 - **The server ended.** On Linux each unit carries `ExecStopPost=llmpick sync`, which systemd
-  runs however the server ends: a stop, a switch or a crash. On macOS the job is a bash wrapper
-  that traps `EXIT` and runs the same `sync`. The hook names the llmpick that started the unit
+  runs however the server ends: a stop, a switch or a crash. On macOS the job is a bash script that
+  runs the engine as its child (not `exec`, which would take the script's place), passes on
+  bootout's SIGTERM, waits for the engine, runs the same `sync`, and exits with the engine's
+  status, 128+n for a signal, so launchd records a killed server as crashed. The hook names the llmpick that started the unit
   by its real path, so it is lost if that binary or checkout later moves.
 
 `sync` is the one repair path. `llmpick status`, opening the dashboard and `stopAll` run it,

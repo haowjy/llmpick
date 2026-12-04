@@ -66,7 +66,7 @@ export function harnessLine(s: ProfileStatus): string {
   const models = [...new Set(s.harnesses.map((h) => h.model))];
   return models.map((m) => `${m} ${dim(`in ${s.harnesses.filter((h) => h.model === m).map((h) => h.name).join(", ")}`)}`).join("   ");
 }
-export const engineLabel = (s: ProfileStatus) => `${s.profile.engine.name} ${s.profile.engine.version}`;
+export const engineLabel = (s: ProfileStatus) => `${s.profile.engine.name} ${s.profile.engine.version}`.trim();
 
 /** Labels for the columns of a profile list, in the order both front ends show them. */
 export const COLUMNS = { id: "profile", state: "state", speed: "tok/s", engine: "engine" };

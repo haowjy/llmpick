@@ -9,7 +9,7 @@ import darwinProfiles from "../profiles.darwin.toml" with { type: "text" };
 import example from "../profiles.example.toml" with { type: "text" };
 import { version } from "../package.json";
 import { type Profile, UserError, configPath, loadConfig, resolve, search } from "./config";
-import { type ProfileStatus, type Snapshot, askVersions, attach, endpoint, fetchCommand, freeSpace, huggingFace, live, logCommand, missing, noHf, plan, serve, snapshot, statusOf, stopAll, sync } from "./runtime";
+import { type ProfileStatus, type Snapshot, askVersions, attach, endpoint, freeSpace, huggingFace, live, logCommand, missing, noHf, plan, serve, snapshot, statusOf, stopAll, sync } from "./runtime";
 import { COLUMNS, ago, bold, detail, dim, engineLabel, harnessLine, memoryLine, mib, pad, phase, red, speed, stopQuestion, visible } from "./ui";
 
 const HELP = `llmpick: choose which local model is served, and see and stop what is.
@@ -33,10 +33,6 @@ const HELP = `llmpick: choose which local model is served, and see and stop what
   --version   print the version
 
 Engines and models are defined in ~/.config/llmpick/profiles.toml.`;
-
-const fail = (message: string): never => {
-  throw new UserError(message);
-};
 
 const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
 
@@ -121,6 +117,8 @@ async function main() {
     const body = apple
       ? example.replace(/\[engines\.llamacpp\][\s\S]*?(?=\n# HARNESSES)/, `${darwinProfiles.trim()}\n\n`)
       : example;
+    // The Mac starter replaces the example's engine, model and profile blocks; never write the Linux one on a Mac.
+    if (apple && body === example) throw new Error("the Mac starter no longer fits into profiles.example.toml");
     writeFileSync(path, body);
     const next = apple
       ? "Starter: Apple Silicon. qwen3-14b on mlx-lm first, the same model as GGUF on llama.cpp second.\nInstall mlx-lm (uv tool install mlx-lm) and the hf command, then: llmpick download qwen3-14b-mlx-4bit"
@@ -191,7 +189,9 @@ async function main() {
       const s = statusOf(snap, p);
       const m = p.model;
       if (!missing(s).length) return console.log(`${p.id}: model ${m.id} is already in ${m.dir}`);
-      const command = fetchCommand(s) ?? fail(`Cannot download ${p.id}: model ${m.id} has no repo to download from`);
+      const todo = plan(snap, s);
+      if (todo.kind !== "download") throw new UserError(`Cannot download ${p.id}: ${todo.kind === "blocked" ? todo.why : "nothing is missing"}`);
+      const command = todo.command;
       const cannot = noHf(m);
       if (cannot) throw new UserError(cannot);
       console.log(`${huggingFace(m)}\n${dim("$")} ${command.join(" ")}\n${dim(`${await freeSpace(m.dir)} free in ${m.dir}`)}`);

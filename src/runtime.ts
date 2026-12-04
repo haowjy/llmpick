@@ -8,8 +8,8 @@
 
 import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
-import { basename, join } from "node:path";
-import { type Config, type Harness, type Model, type ModelFile, type Profile, type Served, UserError, wholeRepo } from "./config";
+import { basename, join, relative } from "node:path";
+import { type Config, type Harness, type Model, type ModelFile, type Profile, type Served, UserError } from "./config";
 import { connect, connected, variables } from "./harness";
 
 const READY_TIMEOUT_SECONDS = 900;
@@ -190,8 +190,12 @@ async function darwinUnit(id: string): Promise<Unit> {
   const exitRaw = text.match(/^\s*last exit code = (\d+)/m)?.[1];
   const exitCode = exitRaw !== undefined ? Number(exitRaw) : null;
   if (pid > 0) {
-    const mem = await darwinRam(pid);
-    return { state: "running", pid, since: mem.since, ram: mem.ram, cache: null, swap: null, exitCode: null };
+    // The job's process is the bash script and the engine is its child. With no child the engine
+    // has ended and the script is running its sync, as systemd's ExecStopPost runs while "deactivating".
+    const engine = Number((await run(["pgrep", "-P", String(pid)])).out.trim().split("\n")[0]);
+    if (!engine) return { ...stopped(), state: "stopping", pid };
+    const mem = await darwinRam(engine);
+    return { state: "running", pid: engine, since: mem.since, ram: mem.ram, cache: null, swap: null, exitCode: null };
   }
   if (exitCode && exitCode !== 0) return { ...stopped(), state: "failed", exitCode };
   return stopped();
@@ -236,13 +240,16 @@ const MIB = 1024 * 1024;
  * and `hf` has no unfinished file in it, so a broken-off download is "not downloaded".
  */
 function onDisk(m: Model): (ModelFile & { size: number | null })[] {
-  if (!wholeRepo(m)) return m.files.map((f) => ({ ...f, size: statSync(f.path, { throwIfNoEntry: false })?.size ?? null }));
-  const entries = existsSync(m.dir) ? readdirSync(m.dir, { recursive: true, withFileTypes: true }) : [];
-  const files = entries.filter((e) => e.isFile());
-  const inside = (e: (typeof files)[number]) => join(e.parentPath, e.name).slice(m.dir.length + 1);
-  const unfinished = files.some((e) => e.name.endsWith(".incomplete"));
-  const weights = files.filter((e) => !inside(e).startsWith(".cache/"));
-  const size = weights.reduce((sum, e) => sum + statSync(join(e.parentPath, e.name)).size, 0);
+  if (!m.whole) return m.files.map((f) => ({ ...f, size: statSync(f.path, { throwIfNoEntry: false })?.size ?? null }));
+  const names = existsSync(m.dir) ? (readdirSync(m.dir, { recursive: true }) as string[]) : [];
+  // stat follows links, so a folder of links into the hf cache counts as its files.
+  const files = names.flatMap((name) => {
+    const st = statSync(join(m.dir, name), { throwIfNoEntry: false });
+    return st?.isFile() ? [{ name: relative(m.dir, join(m.dir, name)), size: st.size }] : [];
+  });
+  const unfinished = files.some((f) => f.name.endsWith(".incomplete"));
+  const weights = files.filter((f) => !f.name.startsWith(".cache/"));
+  const size = weights.reduce((sum, f) => sum + f.size, 0);
   return [{ key: "files", name: `${basename(m.dir)}/`, path: m.dir, size: weights.length && !unfinished ? size : null }];
 }
 
@@ -253,7 +260,7 @@ function memory(g: Gpu | null): Memory {
 }
 
 function fit(files: { size: number | null }[], mem: Memory): ProfileStatus["fit"] {
-  if (files.some((f) => f.size === null)) return null;
+  if (!files.length || files.some((f) => f.size === null)) return null;
   const bytes = files.reduce((sum, f) => sum + f.size!, 0);
   return bytes > mem.total ? "too big" : mem.gpu !== null && bytes > mem.gpu ? "tight" : "fits";
 }
@@ -319,7 +326,7 @@ export async function sync(cfg: Config): Promise<Snapshot> {
 export const isLive = (s: ProfileStatus) => s.unit.state !== "stopped" && s.unit.state !== "failed";
 export const missing = (s: ProfileStatus) => s.files.filter((f) => f.size === null);
 /** Bytes of the model on disk; null until it is all downloaded. */
-export const need = (s: ProfileStatus) => (missing(s).length ? null : s.files.reduce((sum, f) => sum + f.size!, 0));
+export const need = (s: ProfileStatus) => (!s.files.length || missing(s).length ? null : s.files.reduce((sum, f) => sum + f.size!, 0));
 export const huggingFace = (m: Model) => m.repo && `https://huggingface.co/${m.repo}`;
 export const live = (snap: Snapshot) => snap.profiles.filter(isLive);
 export const statusOf = (snap: Snapshot, p: Profile) => snap.profiles.find((s) => s.profile.id === p.id)!;
@@ -330,13 +337,6 @@ export type Plan =
   | { kind: "download"; command: string[] }
   | { kind: "go"; stops: string[] }; // ids serving now, stopped first; may be the profile itself
 
-/** The `hf` command that fetches what the profile's model is missing; null when nothing is missing or there is no repo. */
-export function fetchCommand(s: ProfileStatus): string[] | null {
-  const m = s.profile.model;
-  if (!missing(s).length || !m.repo) return null;
-  return ["hf", "download", m.repo, ...(wholeRepo(m) ? [] : missing(s).map((f) => f.name)), "--local-dir", m.dir];
-}
-
 /** Why the `hf` command cannot run here, or null when it can. */
 export const noHf = (m: Model) =>
   Bun.which("hf") ? null : `hf is not installed (uv tool install huggingface_hub). ${huggingFace(m)}`;
@@ -344,13 +344,12 @@ export const noHf = (m: Model) =>
 export function plan(snap: Snapshot, s: ProfileStatus): Plan {
   const p = s.profile;
   const m = p.model;
-  if (!s.bin) return { kind: "blocked", why: `${p.engine.name} is not installed (looked for ${p.engine.requires ?? p.engine.bin})` };
-  if (missing(s).length) {
-    const command = fetchCommand(s);
-    return command
-      ? { kind: "download", command }
+  // Files first: fetching a model does not need its engine, so `download` asks this too.
+  if (missing(s).length)
+    return m.repo
+      ? { kind: "download", command: ["hf", "download", m.repo, ...(m.whole ? [] : missing(s).map((f) => f.name)), "--local-dir", m.dir] }
       : { kind: "blocked", why: `${missing(s).map((f) => f.name).join(", ")} missing from ${m.dir}, and model ${m.id} has no repo to download from` };
-  }
+  if (!s.bin) return { kind: "blocked", why: `${p.engine.name} is not installed (looked for ${p.engine.requires ?? p.engine.bin})` };
   if (s.fit === "too big") {
     const gb = (b: number) => `${(b / 1e9).toFixed(1)} GB`;
     return { kind: "blocked", why: `model ${m.id} is ${gb(need(s)!)}, more than this machine's ${gb(snap.memory.total)} of memory` };
@@ -405,8 +404,22 @@ async function portHolder(port: number): Promise<string | null> {
   return m ? `${m[1]} (pid ${m[2]})` : "another user's process";
 }
 
-function wrapForSync(bin: string, args: string[]): string {
-  return `trap ${shWord([...SELF, "sync"].join(" "))} EXIT; exec ${[bin, ...args].map(shWord).join(" ")}`;
+/**
+ * The job's script: bash runs the engine as its child rather than exec'ing it, so bash is still
+ * there when the engine ends, however it ends, to run `llmpick sync` and exit with the engine's
+ * status (128+n for a signal, which launchd records as the exit code). bootout's SIGTERM reaches
+ * bash, which passes it on and keeps waiting.
+ */
+function jobScript(bin: string, args: string[]): string {
+  return [
+    `${[bin, ...args].map(shWord).join(" ")} &`,
+    `child=$!`,
+    `trap 'kill -TERM $child 2>/dev/null' TERM INT`,
+    // wait returns early when the trap runs; wait again until the engine has really gone.
+    `while :; do wait $child; code=$?; kill -0 $child 2>/dev/null || break; done`,
+    `${[...SELF, "sync"].map(shWord).join(" ")}`,
+    `exit $code`,
+  ].join("\n");
 }
 
 function writePlist(id: string, cfg: Config, p: Profile, bin: string): void {
@@ -427,7 +440,7 @@ function writePlist(id: string, cfg: Config, p: Profile, bin: string): void {
   <array>
     <string>/bin/bash</string>
     <string>-c</string>
-    <string>${xml(wrapForSync(bin, p.args))}</string>
+    <string>${xml(jobScript(bin, p.args))}</string>
   </array>
 ${cwd}  <key>EnvironmentVariables</key>
   <dict>
@@ -435,6 +448,7 @@ ${env}
   </dict>
   <key>StandardOutPath</key><string>${xml(logPath(id))}</string>
   <key>StandardErrorPath</key><string>${xml(logPath(id))}</string>
+  <key>ExitTimeOut</key><integer>60</integer>
   <key>KeepAlive</key><false/>
   <key>RunAtLoad</key><false/>
   <key>ProcessType</key><string>Interactive</string>
@@ -512,5 +526,5 @@ export async function freeSpace(dir: string): Promise<string> {
   while (!existsSync(d)) d = d.replace(/\/[^/]*$/, "") || "/";
   const line = (await run(["df", "-Pk", d])).out.trim().split("\n").pop()!;
   const kb = Number(line.split(/\s+/)[3]);
-  return Number.isFinite(kb) ? `${(kb / 1024 / 1024).toFixed(1)} GB` : line;
+  return Number.isFinite(kb) ? `${((kb * 1024) / 1e9).toFixed(1)} GB` : line;
 }
