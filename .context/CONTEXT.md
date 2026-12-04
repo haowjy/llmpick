@@ -157,7 +157,7 @@ it, serve something else, and occasionally look into one profile.
   a row that leads somewhere: a pairing or a model or engine line opens those details (`esc` steps
   back through them), the Hugging Face page or the folder opens outside, `download` fetches.
   The rows carry where they lead (`Go` in `ui.ts`), so the command line prints the same rows
-  and ignores it. `space` or `i` swaps the list for them in the same place (scrollable with `↑↓`), and `space`, `i` or `esc` swaps back.
+  and ignores it. `space` or `i` swaps the list for them in the same place, and `space` or `i` swaps back.
 - **Bottom two lines:** a question (with `y yes  n no` kept visible on the right while long
   questions wrap), filter input, progress or result, then the keys. Every key keeps its
   position; one that does nothing right now is dimmed, and `enter` names its current action
