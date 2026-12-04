@@ -93,7 +93,7 @@ type Target = { title: string; rows: Row[] };
 function describe(snap: Snapshot, at: Extract<Go, { to: string }>): Target | null {
   if (at.to === "profile") {
     const s = snap.profiles.find((x) => x.profile.id === at.id);
-    return s ? { title: s.profile.id, rows: detail(s, snap) } : null;
+    return s ? { title: `${s.profile.id}  profile`, rows: detail(s, snap) } : null;
   }
   if (at.to === "model") {
     const m = snap.models.find((x) => x.model.id === at.id);
@@ -152,6 +152,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const target = at && describe(snap, at);
   const detailRows = detailOpen && target ? target.rows : [];
   const row = detailRows[Math.min(detailSel, detailRows.length - 1)];
+  const deeper = !!row?.[2] && "to" in row[2];
   const closeDetails = () => (setDetailOpen(false), setTrail([]), setDetailSel(0));
 
   const say = (text: string, error = false) => setFlash({ text: text.split("\n")[0], error });
@@ -306,6 +307,8 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
 
   useInput((input, key) => {
     if (away.current) return;
+    // Quit is ctrl+q (ctrl+c also works) from anywhere, so a stray q never closes the dashboard.
+    if (key.ctrl && input === "q") return exit();
     if (ask) {
       setAsk(null);
       if (input === "y" || input === "Y") ask.yes();
@@ -324,9 +327,9 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     if (key.leftArrow) return step(-1);
     if (key.rightArrow) return step(1);
     if (key.escape) return detailOpen ? (trail.length ? (setTrail(trail.slice(0, -1)), setDetailSel(0)) : closeDetails()) : open ? (setGroupSel(open.key), setPicked(null)) : setFilter("");
-    if (input === "q") return exit();
     if (input === "/") return (closeDetails(), setPicked(null), setFiltering(true));
-    if ((input === "i" || input === " ") && (target || detailOpen)) return detailOpen ? closeDetails() : (setDetailSel(0), setDetailOpen(true));
+    // Space only ever goes deeper: the cursor's details, then the details of a model, engine or profile a row names. Esc goes back.
+    if (input === "i" || input === " ") return detailOpen ? (deeper ? follow(row?.[2]) : undefined) : target ? (setDetailSel(0), setDetailOpen(true)) : undefined;
     if (key.return && detailOpen) return follow(row?.[2]);
     if (key.tab && !detailOpen) return swapView();
     if (key.return && !open && curGroup) return pick(curGroup);
@@ -352,11 +355,11 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     ["s", "stop", modal || (busy ? working.current?.kind !== "start" : !serving.length)],
     ["r", "restart", modal || !!busy || !serving.length],
     ["l", "logs", modal || !!busy || !cur],
-    ["space", detailOpen ? "close" : "details", modal || (!target && !detailOpen)],
+    ["space", detailOpen ? "more" : "details", modal || (detailOpen ? !deeper : !target)],
     ["esc", "back", modal || (!open && !detailOpen && !filter)],
     ["tab", `${other}s`, modal || detailOpen],
     ["/", "filter", modal],
-    ["q", "quit", modal],
+    ["ctrl+q", "quit", false],
   ];
   // First list: a model's (or engine's) name, its state, and how many pairings it has.
   // Pairings: the engine (or model), its state word, speed, then the profile id when it differs

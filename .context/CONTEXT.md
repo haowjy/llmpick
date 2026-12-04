@@ -157,7 +157,13 @@ it, serve something else, and occasionally look into one profile.
   a row that leads somewhere: a pairing or a model or engine line opens those details (`esc` steps
   back through them), the Hugging Face page or the folder opens outside, `download` fetches.
   The rows carry where they lead (`Go` in `ui.ts`), so the command line prints the same rows
-  and ignores it. `space` or `i` swaps the list for them in the same place, and `space` or `i` swaps back.
+  and ignores it. They take the list's place.
+- **The keys mean one thing everywhere:** `space` (or `i`) shows more about what the cursor is
+  on, and only ever goes deeper: the cursor's details, then the details of a pairing, model or
+  engine a row names. `esc` is the only way back, one step at a time. `enter` acts: open a
+  model's engines, start a pairing, open a page or folder, download, or go to the details a row
+  names. A key that would toggle a view was confusing in use, because pressing it again to go
+  deeper closed the view instead.
 - **Bottom two lines:** a question (with `y yes  n no` kept visible on the right while long
   questions wrap), filter input, progress or result, then the keys. Every key keeps its
   position; one that does nothing right now is dimmed, and `enter` names its current action

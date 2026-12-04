@@ -24,7 +24,7 @@ swaps to another when you ask.
 ╰─────────────────────────────────────────────────────────────────────────────────────────╯
 
   ↑↓ move  ←→ models  enter restart  s stop  r restart  l logs  space details  esc back
-  tab engines  / filter  q quit
+  tab engines  / filter  ctrl+q quit
 ```
 
 The picture shows one model opened: the dashboard starts on the list of models (or engines,
@@ -136,7 +136,7 @@ llmpick sync                point harnesses at what is serving (llmpick does thi
 ```
 
 `<profile>` is an id, or words that match exactly one profile. `-y` skips confirmations.
-Quitting the dashboard leaves the server running; `llmpick stop` stops it.
+Quit the dashboard with `ctrl+q` (or `ctrl+c`). Quitting leaves the server running; `llmpick stop` stops it.
 
 ## Add an engine or a model
 
