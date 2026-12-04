@@ -130,6 +130,8 @@ llmpick show <id>           a profile (how it runs), a model (files, disk use, e
                             or an engine (program, version, models); --model or --engine
                             when a profile has the same id
 llmpick download <profile>  fetch the profile's missing model files
+llmpick bench [profile]     measure its speed here (starting it if needed) and offer to
+                            save it as the profile's measured speed (`local`)
 llmpick init                write a starter profiles file to edit
 llmpick help profiles       print the profiles file guide
 llmpick agents              print the guide for coding agents

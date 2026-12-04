@@ -9,9 +9,10 @@ import profilesGuide from "../docs/profiles.md" with { type: "text" };
 import darwinProfiles from "../profiles.darwin.toml" with { type: "text" };
 import example from "../profiles.example.toml" with { type: "text" };
 import { version } from "../package.json";
-import { type Config, type Profile, UserError, configPath, loadConfig, resolve, search } from "./config";
-import { type ProfileStatus, type Snapshot, askVersions, attach, endpoint, freeSpace, huggingFace, live, logCommand, missing, noHf, plan, serve, snapshot, statusOf, stopAll, sync } from "./runtime";
-import { COLUMNS, type Row, ago, bold, detail, dim, engineDetail, engineLabel, modelDetail, harnessLine, memoryLine, mib, pad, phase, red, speed, stopQuestion, visible } from "./ui";
+import { REPLY, SIZES, measure, sizeLabel } from "./bench";
+import { type Config, type Profile, UserError, configPath, loadConfig, resolve, search, setProfileField } from "./config";
+import { type ProfileStatus, type Snapshot, askVersions, attach, endpoint, servedContext, freeSpace, huggingFace, live, logCommand, missing, noHf, plan, serve, snapshot, statusOf, stopAll, sync } from "./runtime";
+import { COLUMNS, type Row, ago, bold, detail, dim, engineDetail, engineLabel, modelDetail, harnessLine, memoryLine, mib, pad, phase, rates, red, speed, stopQuestion, visible } from "./ui";
 
 const HELP = `llmpick: choose which local model is served, and see and stop what is.
 
@@ -26,6 +27,8 @@ const HELP = `llmpick: choose which local model is served, and see and stop what
                               an engine (program, version, models); --model/--engine when
                               a profile has the same id
   llmpick download <profile>  fetch the profile's missing model files
+  llmpick bench [profile]     measure its speed here (starting it if needed) and offer to
+                              save it as the profile's measured speed
   llmpick init                write a starter profiles file to edit
   llmpick help profiles       print the profiles file guide
   llmpick agents              print the guide for coding agents: commands, output, cautions
@@ -71,6 +74,7 @@ function printStatus(snap: Snapshot, json: boolean) {
     console.log(`  engine    ${engineLabel(s)}`);
     if (s.unit.pid !== null) console.log(`  process   pid ${s.unit.pid}`);
     console.log(`  memory    ${memoryLine(s, snap.gpu)}`);
+    if (s.last) console.log(`  last      ${rates(s.last)}`);
     console.log(`  stop      llmpick stop        ${dim("logs: llmpick logs -f")}`);
   }
   for (const s of crashed) console.log(`${phase(s).dot} ${bold(s.profile.id)}  ${phase(s).label}  ${dim(`see: llmpick logs ${s.profile.id}`)}`);
@@ -226,6 +230,45 @@ async function main() {
       if (cannot) throw new UserError(cannot);
       console.log(`${huggingFace(m)}\n${dim("$")} ${command.join(" ")}\n${dim(`${await freeSpace(m.dir)} free in ${m.dir}`)}`);
       if (confirm("Download now?")) process.exitCode = await attach(command);
+      return;
+    }
+    case "bench": {
+      const snap = await snapshot(cfg);
+      const p = terms.length ? resolve(cfg, terms) : live(snap)[0]?.profile;
+      if (!p) throw new UserError("Nothing is serving. Name the profile to measure: llmpick bench <profile>");
+      if (!statusOf(snap, p).healthy) {
+        if (!confirm(`${p.id} is not serving. Start it to measure it?`)) return;
+        await start(p, false);
+        if (!statusOf(await snapshot(cfg), p).healthy) return;
+      }
+      const context = await servedContext(p);
+      const sizes = SIZES.filter((n) => !context || n + REPLY < context);
+      console.log(`Measuring ${bold(p.id)}: ${REPLY} tokens after a ${sizes.map(sizeLabel).join(" and a ")} prompt.${context ? dim(`  (context ${context.toLocaleString()})`) : ""}`);
+      await measure(endpoint(p), 64); // the first request after loading is slow
+      const gens: number[] = [];
+      let last: { promptRate: number } | undefined;
+      for (const n of sizes) {
+        // A long prompt on a slow machine takes minutes; say so before waiting.
+        const rate = gens.length ? last?.promptRate : undefined;
+        if (rate && n / rate > 30) console.log(dim(`  ${sizeLabel(n)} prompt: about ${Math.ceil(n / rate / 60)} min at ${Math.round(rate)} tok/s reading`));
+        try {
+          const m = await measure(endpoint(p), n);
+          last = m;
+          console.log(`  ${pad(sizeLabel(n), 4)} ${rates(m)}`);
+          gens.push(m.genRate);
+        } catch (e) {
+          console.log(`  ${pad(sizeLabel(n), 4)} ${red(`failed: ${(e as Error).message}`)}`);
+          break;
+        }
+      }
+      if (!gens.length) throw new UserError(`Could not measure ${p.id}.`);
+      const value = gens.map((r) => String(Math.round(r))).join(" / ");
+      console.log(dim(`Generation tok/s at ${sizes.slice(0, gens.length).map(sizeLabel).join(" / ")} prompt tokens. ${p.id} is still serving; llmpick stop stops it.`));
+      if (p.local === value) return;
+      if (confirm(`Save local = "${value}" to ${p.id} in ${configPath()}?`)) {
+        setProfileField(p.id, "local", value);
+        console.log(`Saved. It shows as ${p.id}'s measured speed.`);
+      }
       return;
     }
     default:

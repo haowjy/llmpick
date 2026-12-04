@@ -83,7 +83,7 @@ and doesn't serve anything. `llmpick start` never downloads files for you.
 | `context` | No; empty string | Display label, e.g. `"8K"`. Set the actual context size in the engine's arguments. |
 | `note` | No; empty string | Text shown in the profile's details. |
 | `published` | No; no figure | Published generation speed, as a string. |
-| `local` | No; no figure | Generation speed measured on this machine, as a string. |
+| `local` | No; no figure | Generation speed measured on this machine, as a string. `llmpick bench <profile>` measures it and offers to write it. |
 
 Write speeds as generation tokens per second at **3K / 32K / 100K prompt tokens**, in that
 order. For example, `local = "38 / 30"` records 38 tok/s at 3K and 30 tok/s at 32K, with

@@ -1,5 +1,6 @@
 // Wording and formatting shared by the commands and the dashboard.
 
+import type { Measure } from "./bench";
 import { type Engine } from "./config";
 import { type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, endpoint, huggingFace, missing, need } from "./runtime";
 
@@ -111,6 +112,10 @@ export function speed(s: ProfileStatus): string {
   return /^[\d-]+$/.test(head(p.published)) ? dim(`${head(p.published)} pub`) : "";
 }
 
+/** One request's speed: "25 tok/s writing 128 tokens, 520 tok/s reading 3,012". */
+export const rates = (m: Measure) =>
+  `${Math.round(m.genRate)} tok/s ${dim(`writing ${m.gen.toLocaleString()} tokens`)}, ${Math.round(m.promptRate)} tok/s ${dim(`reading ${m.prompt.toLocaleString()}`)}`;
+
 /** The question to ask before serving a profile, or null when nothing has to stop. */
 export function stopQuestion(id: string, stops: string[]): string | null {
   if (!stops.length) return null;
@@ -191,7 +196,8 @@ export function detail(s: ProfileStatus, snap: Snapshot): Rows {
   if (missing(s).length && p.model.repo) add("download", `llmpick download ${p.id}`, { download: p.id });
   add("context", p.context);
   add("published", p.published && `${p.published} ${dim("tok/s")}`);
-  add("measured", p.local && `${p.local} ${dim("tok/s here")}`);
+  add("measured", p.local ? `${p.local} ${dim("tok/s here")}` : dim(`not yet: llmpick bench ${p.id}`));
+  if (s.last) add("last request", rates(s.last));
   // One option per line: it reads better than a wrapped line and survives a narrow terminal.
   add("command", [p.engine.bin, ...p.args].map((a) => (/[\s"'$]/.test(a) ? JSON.stringify(a) : a)).join(" ").replace(/ (?=-)/g, "\n  "));
   add("note", p.note);

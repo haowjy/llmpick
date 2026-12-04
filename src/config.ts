@@ -1,6 +1,6 @@
 // Reads profiles.toml into engines, models, the profiles that pair them, and harnesses.
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fill, names } from "./template";
@@ -80,6 +80,37 @@ function expandHome(path: string): string {
 /** ~/.config/llmpick/profiles.toml, unless LLMPICK_CONFIG names another file (for trying llmpick against dummy engines). */
 export function configPath(): string {
   return process.env.LLMPICK_CONFIG ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "llmpick", "profiles.toml");
+}
+
+/**
+ * Sets one string field of a profile in the profiles file, editing the text so comments and
+ * layout stay as they are. The edited file must still load; if it doesn't, it is put back.
+ */
+export function setProfileField(id: string, key: string, value: string): void {
+  const path = configPath();
+  const before = readFileSync(path, "utf8");
+  const lines = before.split("\n");
+  const quoted = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const head = new RegExp(`^\\s*\\[profiles\\.(?:"${quoted}"|${quoted})\\]\\s*(#.*)?$`);
+  const start = lines.findIndex((l) => head.test(l));
+  if (start < 0) throw new UserError(`Could not find [profiles.${id}] in ${path}; add ${key} = ${JSON.stringify(value)} there yourself.`);
+  let end = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
+  if (end < 0) end = lines.length;
+  const line = `${key} = ${JSON.stringify(value)}`;
+  const at = lines.findIndex((l, i) => i > start && i < end && new RegExp(`^\\s*${key}\\s*=`).test(l));
+  if (at >= 0) lines[at] = line;
+  else {
+    let last = start;
+    for (let i = start + 1; i < end; i++) if (lines[i].trim() && !lines[i].trim().startsWith("#")) last = i;
+    lines.splice(last + 1, 0, line);
+  }
+  writeFileSync(path, lines.join("\n"));
+  try {
+    loadConfig();
+  } catch (e) {
+    writeFileSync(path, before);
+    throw new UserError(`Writing ${key} to ${path} broke it, so it was put back: ${(e as Error).message}`);
+  }
 }
 
 export function loadConfig(): Config {

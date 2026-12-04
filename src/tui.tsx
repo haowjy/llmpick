@@ -8,7 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { Box, Text, render, useApp, useInput, useWindowSize } from "ink";
 import Spinner from "ink-spinner";
 import { type Config, matchText, search } from "./config";
-import { type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, attach, endpoint, reveal, isLive, live, logCommand, missing, noHf, plan, serve, snapshot, stopAll, sync } from "./runtime";
+import { SELF, type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, attach, endpoint, reveal, isLive, live, logCommand, missing, noHf, plan, serve, snapshot, stopAll, sync } from "./runtime";
 import { COLUMNS, type Go, type Row, ago, detail, dim, engineDetail, modelDetail, engineLabel, engineTitle, gb, harnessLine, memoryLine, mib, pad, phase, speed, stopQuestion, visible } from "./ui";
 
 type Flash = { text: string; error: boolean };
@@ -337,6 +337,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     if (working.current) return;
     if (key.return && cur) return start(cur);
     if (input === "r") return serving.length ? start(serving[0]) : say("Nothing is serving, so there is nothing to restart.");
+    if (input === "b" && cur && !busy) return void handOff([...SELF, "bench", cur.profile.id], `Measuring ${cur.profile.id}.`, true);
     if (input === "l" && cur) handOff(logCommand(cur.profile.id, 200, true), `Output of ${cur.profile.id}. Ctrl-C returns to llmpick.`, false);
   });
 
@@ -355,6 +356,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     ["s", "stop", modal || (busy ? working.current?.kind !== "start" : !serving.length)],
     ["r", "restart", modal || !!busy || !serving.length],
     ["l", "logs", modal || !!busy || !cur],
+    ["b", "bench", modal || !!busy || !cur || plan(snap, cur).kind !== "go"],
     ["space", detailOpen ? "more" : "details", modal || (detailOpen ? !deeper : !target)],
     ["esc", "back", modal || (!open && !detailOpen && !filter)],
     ["tab", `${other}s`, modal || detailOpen],

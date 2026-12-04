@@ -16,7 +16,10 @@ serving. It is a thin controller: it starts nothing itself and remembers nothing
 2. **`~/.config/llmpick/profiles.toml` holds only what cannot be checked.** An engine is a program that serves
    models; a model is weights on disk and the Hugging Face repo they come from; a profile is one
    thing to serve, pairing an engine with a model, a port and arguments. Ports and
-   speeds are written there by hand. So is an engine's version, unless the engine has a
+   published speeds are written there by hand; the measured speed `local` too, or by
+   `llmpick bench`, which asks first and edits only that line (`setProfileField`), so the user's
+   comments and layout survive. A speed is measured, not checked, so it belongs in the file; the
+   last request's speed, which the engine's log already holds, is read from the log and never stored. So is an engine's version, unless the engine has a
    `version_command`: llmpick then runs that once per launch (`askVersions`, two seconds at
    most) and uses its version line, so an engine update needs no edit. Whether an engine is
    installed, files are downloaded, a model fits in memory or a profile is running is worked out
@@ -107,7 +110,8 @@ and `harness` use `template`.
 
 | File | Owns |
 |---|---|
-| `config.ts` | Finds, reads and validates the profiles file: engines, models, the profiles that pair them, and harness blocks; reads a profile written before `[models]` as carrying its own model; fills `{port}`, `{dir}` and `{file}` in arguments; finds profiles from search words (profile, engine and model ids, repo, file names). |
+| `config.ts` | Finds, reads and validates the profiles file, and sets one profile field in it for `bench`: engines, models, the profiles that pair them, and harness blocks; reads a profile written before `[models]` as carrying its own model; fills `{port}`, `{dir}` and `{file}` in arguments; finds profiles from search words (profile, engine and model ids, repo, file names). |
+| `bench.ts` | Times one streamed chat request against a serving profile: prompt-reading and generation tok/s, from the engine's own `timings` when it sends them (llama.cpp), else the clock. Random words, so a prompt cache can't flatter a later request. |
 | `runtime.ts` | Everything that looks at or changes the machine: `snapshot` (OS jobs, health, GPU, memory, files on disk and whether they fit), `plan`, `serve`, `stopAll`, and the log command. The only file that runs another program or reads the disk for status; harness config files are `harness.ts`'s. |
 | `template.ts` | `{name}` placeholders in config values: `names` lists the ones a template uses, `fill` replaces them. Used for a profile's arguments and a harness's entry; knows nothing about either. |
 | `harness.ts` | Putting an entry into a harness's JSON config file and taking it out: finding the file, filling the template, editing in place. Knows no particular harness, and nothing about systemd. |

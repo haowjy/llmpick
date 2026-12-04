@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync
 import { homedir, totalmem } from "node:os";
 import { basename, join, relative } from "node:path";
 import { type Config, type Engine, type Harness, type Model, type ModelFile, type Profile, type Served, UserError } from "./config";
+import type { Measure } from "./bench";
 import { connect, connected, variables } from "./harness";
 
 const READY_TIMEOUT_SECONDS = 900;
@@ -17,7 +18,7 @@ const DARWIN_TERM_SECONDS = 10;
 const DARWIN_STOP_SECONDS = 30;
 const DARWIN_EXIT_SECONDS = 60;
 /** How to run llmpick again: the compiled executable alone, or bun and this source. */
-const SELF = Bun.main.startsWith("/$bunfs/") ? [process.execPath] : [process.execPath, Bun.main];
+export const SELF = Bun.main.startsWith("/$bunfs/") ? [process.execPath] : [process.execPath, Bun.main];
 /**
  * One word of a systemd command line, so a path with a space in it arrives whole. The line is
  * given the ":" prefix, which turns off $VARIABLE substitution, and a property set through
@@ -64,6 +65,7 @@ export type ProfileStatus = {
   fit: ModelStatus["fit"];
   vram: number | null; // MiB held by the unit's main process
   harnesses: Harness[]; // harnesses whose entry points at this profile now
+  last: Measure | null; // the last request's speed, from the engine's log; llama.cpp writes it, others don't
 };
 
 /**
@@ -335,6 +337,7 @@ export async function snapshot(cfg: Config): Promise<Snapshot> {
         fit: m.fit,
         vram: g?.apps.find((a) => a.pid === unit.pid)?.used ?? null, // unified memory has no per-program figure; `unit.ram` is it
         harnesses: unit.state === "running" ? connected(cfg.harnesses, endpoint(profile)) : [],
+        last: unit.state === "running" ? lastRequest(await logTail(profile.id, 400)) : null,
       };
     }),
   );
@@ -458,6 +461,21 @@ export function logCommand(id: string, lines: number, follow: boolean): string[]
 }
 
 const logTail = async (id: string, lines: number) => (await run(logCommand(id, lines, false))).out.trimEnd();
+
+/** The last request's speed from llama.cpp's timing lines ("prompt eval time = … tokens per second"). */
+function lastRequest(log: string): Measure | null {
+  const line = (re: RegExp) => [...log.matchAll(re)].pop();
+  const rate = "=\\s*[\\d.]+ ms /\\s*(\\d+) tokens .*?([\\d.]+) tokens per second";
+  const p = line(new RegExp(`prompt eval time ${rate}`, "g"));
+  const g = line(new RegExp(`(?<!prompt )eval time ${rate}`, "g"));
+  if (!p || !g || g.index! < p.index!) return null;
+  return { prompt: Number(p[1]), promptRate: Number(p[2]), gen: Number(g[1]), genRate: Number(g[2]) };
+}
+
+/** The context size the server reports, when it does (llama.cpp's /v1/models). */
+export async function servedContext(p: Profile): Promise<number | null> {
+  return (await served(p))?.context ?? null;
+}
 
 async function portHolder(port: number): Promise<string | null> {
   if (host() === "darwin") {

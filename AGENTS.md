@@ -22,6 +22,7 @@ the repository, <https://github.com/haowjy/llmpick>: `.context/CONTEXT.md` and
 | stop serving | `llmpick stop` |
 | read the server's output | `llmpick logs [profile] -n 100` |
 | fetch a profile's missing files | `llmpick download <profile> -y` |
+| measure a profile's speed on this machine and save it as `local` | `llmpick bench <profile> -y` (starts it if needed; takes minutes) |
 
 `<profile>` is an id from `ls`, or words that match exactly one profile.
 
