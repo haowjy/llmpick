@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Box, Text, render, useApp, useInput, useWindowSize } from "ink";
 import Spinner from "ink-spinner";
-import { type Config, search } from "./config";
+import { type Config, matchText, search } from "./config";
 import { type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, attach, endpoint, isLive, live, logCommand, missing, noHf, plan, serve, snapshot, stopAll, sync } from "./runtime";
 import { COLUMNS, ago, detail, dim, engineLabel, engineTitle, gb, harnessLine, memoryLine, mib, pad, phase, speed, stopQuestion, visible } from "./ui";
 
@@ -16,6 +16,7 @@ type View = "model" | "engine";
 /** A heading names a model or an engine; the pairings under it are the rows the cursor moves over. */
 type Group = { key: string; title: string; state: string; faint: boolean; rows: ProfileStatus[] };
 type Ask = { text: string; yes: () => void };
+type Action = { kind: "start"; cancel: AbortController } | { kind: "stop" };
 
 /** A bordered region. One that may `clip` gives up its last rows when the terminal is too short. */
 function Panel(props: { title: string; right?: string; color?: string; clip?: boolean; children: React.ReactNode }) {
@@ -31,16 +32,16 @@ function Panel(props: { title: string; right?: string; color?: string; clip?: bo
 }
 
 /** How full the memory models load into is (the card, or a Mac's unified memory). Sheds its parts as the terminal narrows. */
-function GpuMeter({ gpu, mine, room }: { gpu: Snapshot["gpu"]; mine: number; room: number }) {
+function GpuMeter({ gpu, serving, room }: { gpu: Snapshot["gpu"]; serving: ProfileStatus[]; room: number }) {
   if (!gpu) return <Text dimColor>no GPU reading</Text>;
   const label = gpu.kind === "unified" ? "memory" : "GPU";
   const cells = room >= 70 ? 16 : 8;
   const full = Math.max(0, Math.min(cells, Math.round((gpu.used / gpu.total) * cells)));
   // Dedicated VRAM held by other programs warns that the card is busy; on unified memory every program shares it.
-  const other = gpu.kind === "vram" && room >= 96 && gpu.used - mine >= 100 ? `${mib(gpu.used - mine)} used by other programs   ` : "";
+  const other = gpu.kind === "vram" && room >= 96 ? gpu.used - serving.reduce((sum, s) => sum + (s.vram ?? 0), 0) : 0;
   return (
     <Text wrap="truncate-end">
-      <Text dimColor>{other}{label} </Text>
+      <Text dimColor>{other >= 100 ? `${mib(other)} used by other programs   ` : ""}{label} </Text>
       {room >= 44 ? <Text color={gpu.used / gpu.total > 0.9 ? "yellow" : "green"}>{"█".repeat(full)}</Text> : null}
       {room >= 44 ? <Text dimColor>{"░".repeat(cells - full)} </Text> : null}
       <Text>{mib(gpu.used)} of {mib(gpu.total)}</Text>
@@ -69,9 +70,7 @@ function modelState(m: ModelStatus): { state: string; faint: boolean } {
 /** Pads to exactly w columns, cutting with "…" when longer. */
 const cut = (t: string, w: number) => (t.length > w ? `${t.slice(0, Math.max(0, w - 1))}…` : pad(t, w));
 
-function groups(snap: Snapshot, view: View, matches: Set<string>, filtered: boolean): Group[] {
-  const shown = (rows: ProfileStatus[], text: string) =>
-    rows.filter((s) => matches.has(s.profile.id)).length || (!filtered && !rows.length) || (filtered && !rows.length && matches.has(text));
+function groups(snap: Snapshot, view: View, matches: Set<string>, headingMatches: (text: string) => boolean): Group[] {
   const out: Group[] =
     view === "model"
       ? snap.models.map((m) => ({ key: m.model.id, title: m.model.id, ...modelState(m), rows: snap.profiles.filter((s) => s.profile.model === m.model) }))
@@ -82,7 +81,11 @@ function groups(snap: Snapshot, view: View, matches: Set<string>, filtered: bool
           faint: !e.bin,
           rows: snap.profiles.filter((s) => s.profile.engine === e.engine),
         }));
-  return out.filter((g) => shown(g.rows, g.key)).map((g) => ({ ...g, rows: g.rows.filter((s) => matches.has(s.profile.id)) }));
+  return out.flatMap((g) => {
+    if (!g.rows.length) return headingMatches(`${g.key} ${g.title}`) ? [g] : [];
+    const rows = g.rows.filter((s) => matches.has(s.profile.id));
+    return rows.length ? [{ ...g, rows }] : [];
+  });
 }
 
 function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
@@ -101,7 +104,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const [flash, setFlash] = useState<Flash | null>(first.problems.length ? { text: `Harness not updated: ${first.problems[0]}`, error: true } : null);
   const [ask, setAsk] = useState<Ask | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const working = useRef(false);
+  const working = useRef<Action | null>(null);
   const away = useRef(false);
   const listScroll = useRef(0);
 
@@ -115,8 +118,9 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     return () => clearInterval(t);
   }, []);
 
-  const matches = new Set(search(cfg, filter.split(/\s+/)).map((p) => p.id));
-  const grouped = groups(snap, view, matches, !!filter.trim());
+  const terms = filter.split(/\s+/);
+  const matches = new Set(search(cfg, terms).map((p) => p.id));
+  const grouped = groups(snap, view, matches, matchText(terms));
   const curGroup = grouped.find((g) => g.key === groupSel) ?? grouped[0];
   const open = picked === null ? undefined : grouped.find((g) => g.key === picked);
   const list = open?.rows ?? []; // the pairings the cursor moves over
@@ -131,9 +135,9 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const ended = (text: string, problems: string[]) => (problems.length ? void say(`Harness not updated: ${problems[0]}`, true) : text);
 
   /** Runs one action at a time, showing progress, then reports how it ended. */
-  async function act(label: string, fn: () => Promise<string | void>) {
+  async function act(action: Action, label: string, fn: () => Promise<string | void>) {
     if (working.current) return;
-    working.current = true;
+    working.current = action;
     setBusy(label);
     setFlash(null);
     try {
@@ -142,7 +146,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     } catch (e) {
       say((e as Error).message, true);
     }
-    working.current = false;
+    working.current = null;
     setBusy(null);
     await refresh();
   }
@@ -182,24 +186,41 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
         },
       });
     }
-    const go = () =>
-      act(`starting ${p.id}`, async () => {
-        const problems = await serve(cfg, p, (stage, info) => setBusy(info ? `${stage} · ${info}` : stage));
-        return ended(`${p.id} is ready at ${endpoint(s.profile)}.`, problems);
+    const go = () => {
+      const cancel = new AbortController();
+      return act({ kind: "start", cancel }, `starting ${p.id}`, async () => {
+        try {
+          const problems = await serve(cfg, p, (stage, info) => setBusy(info ? `${stage} · ${info}` : stage), cancel.signal);
+          return ended(`${p.id} is ready at ${endpoint(p)}.`, problems);
+        } catch (e) {
+          if (!cancel.signal.aborted || e !== cancel.signal.reason) throw e;
+          setBusy(`stopping ${p.id}`);
+          return stop(p.id);
+        }
       });
+    };
     const question = stopQuestion(p.id, planResult.stops);
     if (question) setAsk({ text: question, yes: go });
     else go();
   }
 
+  async function stop(cancelledStart?: string) {
+    const { stopped, problems } = await stopAll(cfg);
+    const names = stopped.join(", ") || cancelledStart;
+    return ended(names ? `Stopped ${names}.` : "Nothing is serving.", problems);
+  }
+
   function stopServing() {
+    const action = working.current;
+    if (action?.kind === "start") {
+      working.current = { kind: "stop" };
+      action.cancel.abort();
+      return;
+    }
+    if (action) return;
     if (!serving.length) return say("Nothing is serving.");
     const names = serving.map((s) => s.profile.id).join(", ");
-    const stop = async () => {
-      const { stopped, problems } = await stopAll(cfg);
-      return ended(`Stopped ${stopped.join(", ")}.`, problems);
-    };
-    setAsk({ text: `Stop ${names}?`, yes: () => act(`stopping ${names}`, stop) });
+    setAsk({ text: `Stop ${names}?`, yes: () => act({ kind: "stop" }, `stopping ${names}`, () => stop()) });
   }
 
   /** Enter on a model or engine: show its pairings, the cursor on the one serving if any. */
@@ -260,9 +281,9 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     if ((input === "i" || input === " ") && (cur || detailOpen)) return (setDetailScroll(0), setDetailOpen(!detailOpen));
     if (key.tab && !detailOpen) return swapView();
     if (key.return && !open && curGroup) return pick(curGroup);
+    if (input === "s") return stopServing();
     if (working.current) return;
     if (key.return && cur) return start(cur);
-    if (input === "s") return stopServing();
     if (input === "r") return serving.length ? start(serving[0]) : say("Nothing is serving, so there is nothing to restart.");
     if (input === "l" && cur) handOff(logCommand(cur.profile.id, 200, true), `Output of ${cur.profile.id}. Ctrl-C returns to llmpick.`, false);
   });
@@ -277,10 +298,10 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   // The key bar, in order. Every key keeps its place; one that does nothing right now is dimmed.
   const keys: [string, string, boolean][] = [
     ["↑↓", detailOpen ? "scroll" : "move", modal || (!detailOpen && (open ? list.length : grouped.length) <= 1)],
-    ["enter", enterWhat, modal || !enterable],
-    ["s", "stop", modal || !serving.length],
-    ["r", "restart", modal || !serving.length],
-    ["l", "logs", modal || !cur],
+    ["enter", enterWhat, modal || !enterable || (!!busy && !!open)],
+    ["s", "stop", modal || (busy ? working.current?.kind !== "start" : !serving.length)],
+    ["r", "restart", modal || !!busy || !serving.length],
+    ["l", "logs", modal || !!busy || !cur],
     ["space", detailOpen ? "list" : "details", modal || (!cur && !detailOpen)],
     ["esc", "back", modal || (!open && !detailOpen && !filter)],
     ["tab", `${other}s`, modal || detailOpen],
@@ -330,7 +351,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     <Box flexDirection="column" width={width} height={rows}>
       <Box justifyContent="space-between" paddingX={2} flexShrink={0}>
         <Box flexShrink={0} marginRight={2}><Text bold>llmpick</Text></Box>
-        <GpuMeter gpu={snap.gpu} mine={serving.reduce((sum, s) => sum + (s.vram ?? (snap.gpu?.kind === "unified" ? (s.unit.ram ?? 0) / 2 ** 20 : 0)), 0)} room={width} />
+        <GpuMeter gpu={snap.gpu} serving={serving} room={width} />
       </Box>
 
       <Panel title="Serving" color={servingColor}>

@@ -18,7 +18,7 @@ serving. It is a thin controller: it starts nothing itself and remembers nothing
    thing to serve, pairing an engine with a model, a port and arguments. Ports and
    speeds are written there by hand. So is an engine's version, unless the engine has a
    `version_command`: llmpick then runs that once per launch (`askVersions`, two seconds at
-   most) and shows what it prints, so an engine update needs no edit. Whether an engine is
+   most) and uses its version line, so an engine update needs no edit. Whether an engine is
    installed, files are downloaded, a model fits in memory or a profile is running is worked out
    on every run.
 3. **One profile serves at a time.** The card holds one model, so starting a profile stops
@@ -34,10 +34,11 @@ makes it describe the serving profile. There are two writers, each for one event
 - **The server answered.** `serve` writes the entry as its last step, so a switch rewrites it.
 - **The server ended.** On Linux each unit carries `ExecStopPost=llmpick sync`, which systemd
   runs however the server ends: a stop, a switch or a crash. On macOS the job is a bash script that
-  runs the engine as its child (not `exec`, which would take the script's place), passes on
-  bootout's SIGTERM, waits for the engine, runs the same `sync`, and exits with the engine's
-  status, 128+n for a signal, so launchd records a killed server as crashed. The hook names the llmpick that started the unit
-  by its real path, so it is lost if that binary or checkout later moves.
+  runs the engine as its child, passes on bootout's SIGTERM, and sends SIGKILL after a grace
+  period if the engine is still alive. It runs the same `sync` and exits with the engine's
+  status (128+n for a signal). launchd can remove the job without killing its child, so
+  llmpick remembers the engine PID until the stop completes. The hook names the llmpick that
+  started the unit by its real path, so it is lost if that binary or checkout later moves.
 
 `sync` is the one repair path. `llmpick status`, opening the dashboard and `stopAll` run it,
 and it fixes what neither event could: a hook that was skipped (a power cut) or lost (a moved
@@ -85,8 +86,8 @@ Both front ends follow the same two steps, and both live in `runtime.ts`:
 - `plan(snapshot, profile)` says what starting takes right now. It returns one of three
   answers: `blocked` (engine missing, files missing with nowhere to fetch them, or a model bigger
   than the machine's memory), `download` (with the `hf` command to run), or `go` (with the ids
-  that must stop first). `llmpick download` builds the same `hf` command (`fetchCommand`) without
-  asking `plan`, since fetching a model does not need its engine.
+  that must stop first). `llmpick download` also asks `plan`: it checks for missing files before
+  looking for the engine, so fetching a model does not need its engine.
 - `serve(config, profile)` does it: takes a fresh snapshot, stops what is serving, checks the
   port is free, starts the OS job (`systemd-run` or `launchctl bootstrap`/`kickstart`), then
   polls the job and the engine's health path until the server answers. It throws with the last
@@ -114,7 +115,7 @@ and `harness` use `template`.
 | `cli.ts` | Argument parsing and the subcommands; prints text or JSON. Also `init` and `agents`, which write or print files compiled into the executable. |
 | `tui.tsx` | The dashboard, built with Ink (React for terminals). Polls `snapshot` every 2 seconds. |
 
-A profile's state has one vocabulary (`serving`, `loading`, `available`, `not downloaded`,
+A profile's state has one vocabulary (`serving`, `loading`, `starting`, `stopping`, `available`, `not downloaded`,
 `engine missing`, `won't fit`, `crashed`), produced by `phase()` in `ui.ts` and used unchanged by the text
 output, the dashboard and `--json`.
 
@@ -135,14 +136,16 @@ it, serve something else, and occasionally look into one profile.
   (VRAM, RAM, swap and file cache on Linux; model weight size, RSS and context on a Mac's
   unified memory). Always three lines, so the list below does not move when a server starts or
   stops; when nothing is serving, a crashed profile is shown on the second line. Border colour
-  follows state (green when serving, yellow while loading).
+  follows state (green when serving, yellow while loading). `s` during a start cancels it and
+  stops the job; it does not wait for the engine to answer.
 - **Models / Engines:** a two-step picker. The first list is every model (or every engine;
   `tab` switches) with its size or install state and how many pairings it has. `enter` swaps the
   list for that model's engines (or that engine's models), each with its state word from
   `phase()`, speed and profile id when it differs from the model id; `enter` there starts it and
   `esc` goes back. `tab` from a pairing opens the other list with the cursor on that pairing's
   engine (or model), so a user can come at one profile from either side. A model or engine no
-  profile uses is listed with `no engine set up`. Rows sit four columns in (cursor, marker) and
+  profile uses is listed with `no engine set up` or `no model set up` and can be found by its own
+  name in the filter. Rows sit four columns in (cursor, marker) and
   share one name column, capped and cut with `…`, so the state column never moves.
 - **Details** of the selected pairing (files, folder, speeds, command) are hidden. `space` or `i` swaps
   the pairings for them in the same place (scrollable with `↑↓`), and `space`, `i` or `esc` swaps back.
@@ -178,8 +181,9 @@ dashboard leaves the server running and says so on exit.
   the MLX weights of one model are two `[models]` rows. There is no separate pairing table, because
   the arguments belong to the pairing and the profile already holds them. An engine or model no
   profile uses shows only in the dashboard's first list; `ls` lists profiles.
-- **A model with no `files` is the whole repo.** MLX and safetensors models are folders, not one
-  file. Such a folder counts as downloaded when it holds something besides `.cache` and `hf` left
+- **A model with `dir` and no `files` is the whole folder.** MLX and safetensors models are
+  folders, not one file. This applies whether or not a Hugging Face repo is set. Such a folder
+  counts as downloaded when it holds something besides `.cache` and `hf` left
   no `.incomplete` file in it. A split GGUF lists every part in `files`, since checking only the
   first would call a broken-off download complete.
 - **Fit blocks only the impossible.** `won't fit` means the files are bigger than RAM (plus VRAM

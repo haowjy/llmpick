@@ -10,7 +10,7 @@ export type Engine = {
   name: string;
   /** As typed in the profiles file, until `versionCommand` has been asked. */
   version: string;
-  /** A command whose first line of output is the engine's version. */
+  /** A command that prints the engine's version. */
   versionCommand?: string[];
   /** A path, or a command found on PATH. */
   bin: string;
@@ -23,14 +23,14 @@ export type Engine = {
 
 export type ModelFile = { key: string; name: string; path: string };
 
-/** Weights on disk: named files in `dir`, or the whole repo in `dir`. */
+/** Weights on disk: named files in `dir`, or the whole folder. */
 export type Model = {
   id: string;
   dir: string;
   /** Hugging Face repo to download from. */
   repo?: string;
   files: ModelFile[];
-  /** `dir` is the whole repo (MLX, safetensors): a [models] entry with a repo and no files. */
+  /** `dir` is the whole model (MLX, safetensors): a [models] entry with a folder and no named files. */
   whole: boolean;
 };
 
@@ -113,32 +113,37 @@ export function loadConfig(): Config {
     });
   }
 
-  // `own` is a [models] entry. On a profile written before [models], a repo with no files meant
-  // nothing to check, not a whole repo, and needed no dir; it keeps that meaning.
-  const readModel = (where: string, id: string, m: any, own: boolean): Model => {
+  // Inline models with no files have nothing to check, even when they name a repo.
+  const readModel = (where: string, id: string, m: any, named: boolean): Model => {
     const dir: string = expandHome(m.dir ?? "");
     const files: ModelFile[] = Object.entries<any>(m.files ?? {}).map(([key, name]) => ({
       key,
       name: String(name),
       path: join(dir, String(name)),
     }));
-    const whole = own && !files.length && !!m.repo;
-    if ((files.length || whole) && !dir) bad(where, "needs `dir`, the folder its files are in");
+    const whole = named && !!dir && !files.length;
+    if ((files.length || (named && m.repo)) && !dir) bad(where, "needs `dir`, the folder its files are in");
     return { id, dir, repo: m.repo, files, whole };
   };
   const models = new Map<string, Model>();
   for (const [id, m] of Object.entries<any>(raw.models ?? {})) models.set(id, readModel(`models.${id}`, id, m, true));
 
+  const entries = Object.entries<any>(raw.profiles ?? {});
+  for (const [id, p] of entries) {
+    if (p.model !== undefined) continue;
+    const where = `profiles.${id}`;
+    if (models.has(id)) bad(where, `shares its id with model "${id}"; use \`model = "${id}"\` to pair with that model`);
+    models.set(id, readModel(where, id, p, false));
+  }
+
   const profiles: Profile[] = [];
-  for (const [id, p] of Object.entries<any>(raw.profiles ?? {})) {
+  for (const [id, p] of entries) {
     const where = `profiles.${id}`;
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id))
       bad(where, "has an id the supervisor cannot use; keep to letters, digits, . _ -");
     const engine = engines.get(p.engine) ?? bad(where, `names an unknown engine "${p.engine}"`);
     if (!Number.isInteger(p.port)) bad(where, "needs an integer `port`");
     if (!Array.isArray(p.args)) bad(where, "needs `args` as a list");
-    if (p.model === undefined && models.has(id)) bad(where, `carries its own files but shares its id with model "${id}"; name that model with \`model =\` instead`);
-    if (p.model === undefined) models.set(id, readModel(where, id, p, false));
     const inline = ["dir", "files", "repo"].filter((k) => p[k] !== undefined);
     // A profile written before [models] existed carries its model itself; it still loads.
     const model =
@@ -177,15 +182,21 @@ export function loadConfig(): Config {
 
 function haystack(p: Profile): string {
   const m = p.model;
-  return [p.id, p.engine.id, p.engine.name, p.engine.version, m.id, m.repo ?? "", ...m.files.map((f) => f.name)]
-    .join(" ")
-    .toLowerCase();
+  return [p.id, p.engine.id, p.engine.name, p.engine.version, m.id, m.repo ?? "", ...m.files.map((f) => f.name)].join(" ");
+}
+
+export function matchText(terms: string[]): (text: string) => boolean {
+  const want = terms.map((t) => t.toLowerCase()).filter(Boolean);
+  return (text) => {
+    const lower = text.toLowerCase();
+    return want.every((t) => lower.includes(t));
+  };
 }
 
 /** Profiles whose text contains every term: so a model's id finds its engines, and an engine's id its models. No terms matches everything. */
 export function search(cfg: Config, terms: string[]): Profile[] {
-  const want = terms.map((t) => t.toLowerCase()).filter(Boolean);
-  return cfg.profiles.filter((p) => want.every((t) => haystack(p).includes(t)));
+  const matches = matchText(terms);
+  return cfg.profiles.filter((p) => matches(haystack(p)));
 }
 
 /** The one profile the terms name: an exact id, or the only search match. */

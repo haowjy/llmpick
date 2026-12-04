@@ -38,7 +38,7 @@ const tty = !!process.stdin.isTTY && !!process.stdout.isTTY;
 
 const toJson = (s: ProfileStatus) => ({
   id: s.profile.id,
-  engine: engineLabel(s),
+  engine: `${s.profile.engine.name} ${s.profile.engine.version}`.trim(),
   model: s.profile.model.id,
   state: phase(s).word,
   endpoint: endpoint(s.profile),
@@ -65,7 +65,7 @@ function printStatus(snap: Snapshot, json: boolean) {
     console.log(`  endpoint  ${endpoint(s.profile)}`);
     if (harnessLine(s)) console.log(`  model     ${harnessLine(s)}`);
     console.log(`  engine    ${engineLabel(s)}`);
-    console.log(`  process   pid ${s.unit.pid}`);
+    if (s.unit.pid !== null) console.log(`  process   pid ${s.unit.pid}`);
     console.log(`  memory    ${memoryLine(s, snap.gpu)}`);
     console.log(`  stop      llmpick stop        ${dim("logs: llmpick logs -f")}`);
   }

@@ -72,6 +72,7 @@ port.
 }
 ```
 
+- `engine` contains the full engine name and version. Only the text display shortens the version.
 - `serving` is empty when nothing is serving. It holds at most one entry in normal use.
 - `endpoint` is an OpenAI-compatible base URL. Use it only when `state` is `serving`.
 - `harnesses` lists the harnesses whose entry points at this profile now, and the model name to
@@ -95,9 +96,10 @@ is the same word the text output and the dashboard show:
 |---|---|
 | `serving` | Running and answering its health check. Safe to send requests. |
 | `loading` | Running but not answering yet. Wait. |
-| `starting`, `stopping` | systemd is launching or ending it (Linux only). |
+| `starting` | systemd is launching it (Linux only). |
+| `stopping` | The supervisor is ending it or its stop hook is running. |
 | `available` | Not running; `llmpick start` would work. |
-| `not downloaded` | Model files are missing; `llmpick download` fetches them, and `show` names the Hugging Face page. |
+| `not downloaded` | Model files are missing. If the model has a Hugging Face repo, `show` names it and `llmpick download` fetches the files. |
 | `won't fit` | The model is bigger than this machine's memory. It cannot be started. |
 | `engine missing` | Its engine is not installed; `llmpick show` names what was looked for. |
 | `crashed` | Its last run exited with an error. It can be started again. |
@@ -111,7 +113,7 @@ after loading it and is not a problem.
 ## Add an engine, a model or a harness
 
 Edit `~/.config/llmpick/profiles.toml` (`llmpick init` writes a starter one). Engines
-(`[engines.<id>]`, programs) and models (`[models.<id>]`, files and the repo they come from) are
+(`[engines.<id>]`, programs) and models (`[models.<id>]`, files and an optional repo) are
 listed once each; a profile (`[profiles.<id>]`) pairs one engine with one model, a port and
 arguments. The comment at its top lists every field, and the comment above the harness blocks explains those. Check the
 result with `llmpick show <id>`, which reports mistakes in the file.

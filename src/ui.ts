@@ -89,13 +89,12 @@ export function shortVersion(e: Engine): string {
   if (!v) return "";
   const build = v.match(/\bbuild\s+(\d+)\b/i);
   if (build) return `b${build[1]}`;
-  v = v.replace(/^version:\s*/i, "");
   for (const prefix of [e.name, e.id]) {
     if (prefix && v.toLowerCase().startsWith(`${prefix.toLowerCase()} `)) v = v.slice(prefix.length).trim();
   }
-  v = v.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  v = v.replace(/^version[: ]+\s*/i, "").replace(/\s*\([^)]*\)\s*$/, "").trim();
   if (v.length > 24) v = v.split(/\s+/)[0].slice(0, 24);
-  return v;
+  return /^\d+$/.test(v) ? `b${v}` : v;
 }
 
 export const engineTitle = (e: Engine) => `${e.name} ${shortVersion(e)}`.trim();

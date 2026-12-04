@@ -29,6 +29,7 @@ swaps to another when you ask.
 
 The picture shows one model opened: the dashboard starts on the list of models (or engines,
 with `tab`), and `enter` on one lists the engines that serve it (or the models on it).
+To cancel a start while the engine is loading, press `s`.
 
 On a Mac the top line shows unified memory (`memory ████░░░░░░░░░░░░ 12.1 GB of 48.0 GB`) and
 the Serving panel shows the model's weight size, RSS and context.
@@ -148,7 +149,7 @@ bin = "llama-server"
 [models."qwen3-14b-q4"]
 dir = "~/models"
 repo = "Qwen/Qwen3-14B-GGUF"
-files = { weights = "Qwen3-14B-Q4_K_M.gguf" }   # leave out for a whole repo, as MLX models are
+files = { weights = "Qwen3-14B-Q4_K_M.gguf" }   # leave out to use the whole folder
 
 [profiles."qwen3-14b-q4"]
 engine = "llamacpp"
@@ -160,7 +161,11 @@ args = ["-m", "{weights}", "-c", "32768", "--host", "127.0.0.1", "--port", "{por
 Then `llmpick show qwen3-14b-q4` to check it, `llmpick download qwen3-14b-q4` to fetch the
 files, and `llmpick start qwen3-14b-q4`. `llmpick ls qwen3-14b` lists every engine set up for that
 model, and `llmpick ls llamacpp` every model on that engine. A profile file written before
-`[models]` existed, with `dir`, `repo` and `files` on the profile, still works.
+`[models]` existed, with `dir`, `repo` and `files` on the profile, still works. Its inline
+model takes the profile's id, so another profile can also refer to it with `model =`.
+
+Leave out `files` to use all of `dir` as one model (for example, an MLX model folder).
+If you omit `repo`, put the files there yourself before starting the profile.
 
 A model bigger than the machine's memory (RAM, plus VRAM on Linux) is `won't fit` and does not
 start. One that fits the machine but not the GPU's share is marked tight in `show`: it may run

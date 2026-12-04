@@ -11,11 +11,10 @@
 #   [engines.<id>]
 #   name = "..."       shown in lists
 #   version = "..."    shown in lists; kept current by hand
-#   version_command = [...]   optional: a command and its arguments whose first
-#                      line of output is the version. llmpick runs it and shows
-#                      that, so an engine update needs no edit here. If it
-#                      fails, prints nothing or takes over 2 seconds, `version`
-#                      is shown. Example: ["my-engine", "--version"]
+#   version_command = [...]   optional: a command and its arguments. llmpick
+#                      runs it and uses the version line from its output. If
+#                      it fails, prints nothing or takes over 2 seconds, use
+#                      `version` instead. Example: ["my-engine", "--version"]
 #   bin = "..."        a command on PATH, or a full path
 #   cwd = "..."        optional: directory to run from
 #   requires = "..."   optional: a path that must exist for the engine to count
@@ -30,11 +29,13 @@
 #                      such as qwen3.5-9b-q8. The same model in another format
 #                      (GGUF, MLX) is another model: they are different files.
 #   dir = "..."        the folder its files are in
-#   repo = "..."       Hugging Face repo, for `llmpick download`; omit if the
-#                      engine fetches its own files
+#   repo = "..."       optional Hugging Face repo for `llmpick download`.
+#                      With no repo, put the model files in `dir` yourself.
 #   files = { weights = "file.gguf", ... }   names on the left are free. A
 #                      split GGUF lists every part. Leave `files` out to mean
-#                      the whole repo, downloaded into `dir` (MLX models).
+#                      the whole folder in `dir` (for example, MLX models),
+#                      with or without a `repo`. Omit both `dir` and `files`
+#                      if the engine manages its own files.
 #
 # ADD A PROFILE (one thing to serve: an engine, a model, a port):
 #

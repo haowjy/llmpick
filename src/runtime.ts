@@ -13,6 +13,9 @@ import { type Config, type Engine, type Harness, type Model, type ModelFile, typ
 import { connect, connected, variables } from "./harness";
 
 const READY_TIMEOUT_SECONDS = 900;
+const DARWIN_TERM_SECONDS = 10;
+const DARWIN_STOP_SECONDS = 30;
+const DARWIN_EXIT_SECONDS = 60;
 /** How to run llmpick again: the compiled executable alone, or bun and this source. */
 const SELF = Bun.main.startsWith("/$bunfs/") ? [process.execPath] : [process.execPath, Bun.main];
 /**
@@ -79,7 +82,7 @@ export type EngineStatus = { engine: Engine; bin: string | null }; // bin: resol
 
 export type ModelStatus = {
   model: Model;
-  /** Its files, or for a whole repo its folder; size in bytes, null when not (fully) downloaded. */
+  /** Its files, or for a whole-folder model its folder; size in bytes, null when not (fully) downloaded. */
   files: (ModelFile & { size: number | null })[];
   /**
    * How the downloaded model compares with this machine's memory: `too big` for all of it (no
@@ -121,7 +124,16 @@ export async function askVersions(cfg: Config): Promise<Config> {
       try {
         const p = Bun.spawn(e.versionCommand, { stdin: "ignore", stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(2000) });
         const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
-        const said = (out.trim() || err.trim()).split("\n")[0]; // llama.cpp prints its version on stderr
+        // Some engines log before the version; llama.cpp can print the version on stderr.
+        const lines = [out, err].flatMap((stream) => stream.split("\n").map((line) => line.trim())).filter(Boolean);
+        const names = [e.name, e.id].map((name) => `${name.toLowerCase()} `);
+        const said = lines.find((line) => /^version:\s*\S/i.test(line))
+          ?? lines.find((line) => {
+            const lower = line.toLowerCase();
+            const name = names.find((prefix) => lower.startsWith(prefix));
+            return /^(?:version[: ]+)?(?:build\s+\d|v?\d|b\d)/.test(name ? lower.slice(name.length) : lower);
+          })
+          ?? lines[0];
         if ((await p.exited) === 0 && said) e.version = said;
       } catch {
         // the command is not there: the typed version stands
@@ -189,40 +201,46 @@ async function linuxUnits(ids: string[]): Promise<Map<string, Unit>> {
   return new Map(ids.map((id) => [id, found.get(unitName(id))!]));
 }
 
-async function darwinRam(pid: number): Promise<{ ram: number | null; since: number | null }> {
-  const { out, code } = await run(["ps", "-o", "rss=,lstart=", "-p", String(pid)]);
-  if (code !== 0 || !out.trim()) return { ram: null, since: null };
-  const m = out.trim().match(/^(\d+)\s+(.+)$/);
-  if (!m) return { ram: null, since: null };
-  const since = Date.parse(m[2]);
-  return { ram: Number(m[1]) * 1024, since: Number.isFinite(since) ? Math.floor(since / 1000) : null };
+const printJob = (id: string) => run(["launchctl", "print", `${launchDomain()}/${jobLabel(id)}`]);
+
+async function darwinEngine(jobPid: number, p: Profile): Promise<Pick<Unit, "pid" | "ram" | "since"> | null> {
+  const bin = p.engine.bin.includes("/") ? p.engine.bin : Bun.which(p.engine.bin);
+  if (!bin) return null;
+  const children = (await run(["pgrep", "-P", String(jobPid)])).out.trim().split(/\s+/).filter(Boolean);
+  if (!children.length) return null;
+  const { out } = await run(["ps", "-ww", "-p", children.join(","), "-o", "pid=,rss=,lstart=,command="]);
+  const expected = [bin, ...p.args].join(" ");
+  for (const line of out.split("\n")) {
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s+((?:\S+\s+){4}\S+)\s+(.+)$/);
+    if (!m) continue;
+    const [, pid, rss, started, command] = m;
+    // A shebang adds the interpreter before the engine command (for example mlx_lm.server).
+    if (command !== expected && !command.endsWith(` ${expected}`)) continue;
+    const since = Date.parse(started);
+    return { pid: Number(pid), ram: Number(rss) * 1024, since: Number.isFinite(since) ? Math.floor(since / 1000) : null };
+  }
+  return null;
 }
 
-async function darwinUnit(id: string): Promise<Unit> {
-  const printed = await run(["launchctl", "print", `${launchDomain()}/${jobLabel(id)}`]);
+async function darwinUnit(p: Profile): Promise<Unit> {
+  const printed = await printJob(p.id);
   if (printed.code !== 0) return stopped();
   const text = printed.out;
   const pid = Number(text.match(/^\s*pid = (\d+)/m)?.[1] ?? 0);
   const exitRaw = text.match(/^\s*last exit code = (\d+)/m)?.[1];
   const exitCode = exitRaw !== undefined ? Number(exitRaw) : null;
   if (pid > 0) {
-    // The job's process is the bash script and the engine is its child. With no child the engine
-    // has ended and the script is running its sync, as systemd's ExecStopPost runs while "deactivating".
-    const engine = Number((await run(["pgrep", "-P", String(pid)])).out.trim().split("\n")[0]);
-    if (!engine) return { ...stopped(), state: "stopping", pid };
-    const mem = await darwinRam(engine);
-    return { state: "running", pid: engine, since: mem.since, ram: mem.ram, cache: null, swap: null, exitCode: null };
+    // The bash job also has children during cleanup; only the engine counts as running.
+    const engine = await darwinEngine(pid, p);
+    return engine ? { ...stopped(), ...engine, state: "running" } : { ...stopped(), state: "stopping" };
   }
-  if (exitCode && exitCode !== 0) return { ...stopped(), state: "failed", exitCode };
+  if (exitCode) return { ...stopped(), state: "failed", exitCode };
   return stopped();
 }
 
-async function darwinUnits(ids: string[]): Promise<Map<string, Unit>> {
-  return new Map(await Promise.all(ids.map(async (id) => [id, await darwinUnit(id)] as const)));
-}
-
-async function units(ids: string[]): Promise<Map<string, Unit>> {
-  return host() === "darwin" ? darwinUnits(ids) : linuxUnits(ids);
+async function units(profiles: Profile[]): Promise<Map<string, Unit>> {
+  if (host() === "linux") return linuxUnits(profiles.map((p) => p.id));
+  return new Map(await Promise.all(profiles.map(async (p) => [p.id, await darwinUnit(p)] as const)));
 }
 
 async function healthy(p: Profile): Promise<boolean> {
@@ -262,12 +280,12 @@ function resolveBin(e: Engine): string | null {
 const MIB = 1024 * 1024;
 
 /**
- * What a model takes on disk. A whole repo is its folder, counted only when it holds something
+ * What a model takes on disk. A whole-folder model is counted only when it holds something
  * and `hf` has no unfinished file in it, so a broken-off download is "not downloaded".
  */
 function onDisk(m: Model): (ModelFile & { size: number | null })[] {
   if (!m.whole) return m.files.map((f) => ({ ...f, size: statSync(f.path, { throwIfNoEntry: false })?.size ?? null }));
-  const names = existsSync(m.dir) ? (readdirSync(m.dir, { recursive: true }) as string[]) : [];
+  const names = statSync(m.dir, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(m.dir, { encoding: "utf8", recursive: true }) : [];
   // stat follows links, so a folder of links into the hf cache counts as its files.
   const files = names.flatMap((name) => {
     const st = statSync(join(m.dir, name), { throwIfNoEntry: false });
@@ -292,7 +310,7 @@ function fit(files: { size: number | null }[], mem: Memory): ProfileStatus["fit"
 }
 
 export async function snapshot(cfg: Config): Promise<Snapshot> {
-  const [g, us] = await Promise.all([gpu(), units(cfg.profiles.map((p) => p.id))]);
+  const [g, us] = await Promise.all([gpu(), units(cfg.profiles)]);
   const mem = memory(g);
   const engines = cfg.engines.map((engine): EngineStatus => ({ engine, bin: resolveBin(engine) }));
   const models = cfg.models.map((model): ModelStatus => {
@@ -388,27 +406,42 @@ export function plan(snap: Snapshot, s: ProfileStatus): Plan {
   return { kind: "go", stops: live(snap).map((x) => x.profile.id) };
 }
 
-async function stopOne(id: string): Promise<void> {
+function signalProcess(pid: number | null, signal: 0 | "SIGKILL"): boolean {
+  if (pid === null) return false;
+  try {
+    return process.kill(pid, signal);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ESRCH") return false;
+    throw e;
+  }
+}
+
+async function stopOne(p: Profile): Promise<void> {
+  const { id } = p;
   if (host() === "linux") {
     await systemctl("stop", unitName(id));
     return;
   }
+  // bootout can return before shutdown, or forget a child that outlives its job.
+  const { pid } = await darwinUnit(p);
   await run(["launchctl", "bootout", `${launchDomain()}/${jobLabel(id)}`]);
-  // bootout returns while the server is still shutting down; systemctl stop waits, so wait here too, or the next start finds the port taken.
-  for (let tries = 0; tries < 300 && (await darwinUnit(id)).state === "running"; tries++) await Bun.sleep(100);
-  try {
-    unlinkSync(plistPath(id));
-  } catch {
-    // already gone
+  const deadline = performance.now() + DARWIN_STOP_SECONDS * 1000;
+  while (signalProcess(pid, 0) || (await printJob(id)).code === 0) {
+    if (performance.now() >= deadline) {
+      const killed = signalProcess(pid, "SIGKILL");
+      throw new UserError(`Could not complete the stop of ${id} within ${DARWIN_STOP_SECONDS}s after bootout${killed ? `; sent SIGKILL to engine pid ${pid}` : ""}.`);
+    }
+    await Bun.sleep(100);
   }
+  if (existsSync(plistPath(id))) unlinkSync(plistPath(id));
 }
 
 /** Stops everything llmpick is serving and returns the ids it stopped. */
 export async function stopAll(cfg: Config): Promise<{ stopped: string[]; problems: string[] }> {
-  const stoppedIds = live(await snapshot(cfg)).map((s) => s.profile.id);
-  for (const id of stoppedIds) await stopOne(id);
+  const serving = live(await snapshot(cfg));
+  for (const s of serving) await stopOne(s.profile);
   // The unit's stop hook has synced already, unless an older llmpick started the unit or the hook's path has gone.
-  return { stopped: stoppedIds, problems: (await sync(cfg)).problems };
+  return { stopped: serving.map((s) => s.profile.id), problems: (await sync(cfg)).problems };
 }
 
 export function logCommand(id: string, lines: number, follow: boolean): string[] {
@@ -439,15 +472,25 @@ async function portHolder(port: number): Promise<string | null> {
  * The job's script: bash runs the engine as its child rather than exec'ing it, so bash is still
  * there when the engine ends, however it ends, to run `llmpick sync` and exit with the engine's
  * status (128+n for a signal, which launchd records as the exit code). bootout's SIGTERM reaches
- * bash, which passes it on and keeps waiting.
+ * bash, which gives the engine time to exit before sending KILL, within launchd's ExitTimeOut.
  */
 function jobScript(bin: string, args: string[]): string {
   return [
     `${[bin, ...args].map(shWord).join(" ")} &`,
     `child=$!`,
-    `trap 'kill -TERM $child 2>/dev/null' TERM INT`,
-    // wait returns early when the trap runs; wait again until the engine has really gone.
-    `while :; do wait $child; code=$?; kill -0 $child 2>/dev/null || break; done`,
+    `stop_engine() {`,
+    `  trap '' TERM INT`,
+    `  kill -TERM "$child" 2>/dev/null`,
+    `  local deadline=$((SECONDS + ${DARWIN_TERM_SECONDS}))`,
+    `  while kill -0 "$child" 2>/dev/null; do`,
+    `    if (( SECONDS >= deadline )); then kill -KILL "$child" 2>/dev/null; break; fi`,
+    `    sleep 0.1`,
+    `  done`,
+    `  wait "$child"; code=$?`,
+    `}`,
+    `trap stop_engine TERM INT`,
+    // The trap's wait has the engine's exit status; the interrupted outer wait does not.
+    `wait "$child"; code=\${code:-$?}`,
     `${[...SELF, "sync"].map(shWord).join(" ")}`,
     `exit $code`,
   ].join("\n");
@@ -479,7 +522,7 @@ ${env}
   </dict>
   <key>StandardOutPath</key><string>${xml(logPath(id))}</string>
   <key>StandardErrorPath</key><string>${xml(logPath(id))}</string>
-  <key>ExitTimeOut</key><integer>60</integer>
+  <key>ExitTimeOut</key><integer>${DARWIN_EXIT_SECONDS}</integer>
   <key>KeepAlive</key><false/>
   <key>RunAtLoad</key><false/>
   <key>ProcessType</key><string>Interactive</string>
@@ -521,17 +564,20 @@ async function startDarwin(cfg: Config, p: Profile, bin: string): Promise<void> 
  * Returns the harness configs it could not point at the new server, which is
  * no reason to call the start a failure.
  */
-export async function serve(cfg: Config, p: Profile, onStage: (stage: string, detail: string) => void): Promise<string[]> {
+export async function serve(cfg: Config, p: Profile, onStage: (stage: string, detail: string) => void, cancel?: AbortSignal): Promise<string[]> {
   const snap = await snapshot(cfg);
+  cancel?.throwIfAborted();
   const s = statusOf(snap, p);
   const todo = plan(snap, s);
   if (todo.kind !== "go") throw new UserError(`Cannot start ${p.id}: ${todo.kind === "blocked" ? todo.why : "its files are not downloaded"}`);
 
   for (const id of todo.stops) {
     onStage(`stopping ${id}`, "");
-    await stopOne(id);
+    await stopOne(snap.profiles.find((s) => s.profile.id === id)!.profile);
+    cancel?.throwIfAborted();
   }
   const holder = await portHolder(p.port);
+  cancel?.throwIfAborted();
   if (holder) throw new UserError(`Cannot start ${p.id}: port ${p.port} is held by ${holder}, which llmpick did not start`);
 
   onStage(`starting ${p.id}`, "");
@@ -539,15 +585,22 @@ export async function serve(cfg: Config, p: Profile, onStage: (stage: string, de
   else await startLinux(cfg, p, s.bin!);
 
   for (let seconds = 0; ; seconds++) {
-    const u = (await units([p.id])).get(p.id)!;
-    if (u.state === "failed" || u.state === "stopped")
+    const u = (await units([p])).get(p.id)!;
+    cancel?.throwIfAborted();
+    if (u.state === "failed" || u.state === "stopped") {
+      const tail = await logTail(p.id, 15);
+      cancel?.throwIfAborted();
       // The first line has to stand alone: the dashboard shows only that one.
-      throw new UserError(`${p.id} exited while starting${u.exitCode !== null ? ` (exit ${u.exitCode})` : ""}. See: llmpick logs ${p.id}\nLast output:\n${await logTail(p.id, 15)}`);
-    const ready = (await healthy(p)) && (await served(p));
+      throw new UserError(`${p.id} exited while starting${u.exitCode !== null ? ` (exit ${u.exitCode})` : ""}. See: llmpick logs ${p.id}\nLast output:\n${tail}`);
+    }
+    const ready = u.state === "running" && (await healthy(p)) && (await served(p));
+    cancel?.throwIfAborted();
     if (ready) return connect(cfg.harnesses, ready).problems;
     if (seconds > READY_TIMEOUT_SECONDS)
       throw new UserError(`${p.id} is running but has not answered ${p.engine.health} after ${READY_TIMEOUT_SECONDS}s. See: llmpick logs ${p.id}`);
-    onStage(`loading ${p.id}`, `${seconds}s  ${(await logTail(p.id, 1)).slice(0, 200)}`);
+    const tail = await logTail(p.id, 1);
+    cancel?.throwIfAborted();
+    onStage(`loading ${p.id}`, `${seconds}s  ${tail.slice(0, 200)}`);
     await Bun.sleep(1000);
   }
 }
