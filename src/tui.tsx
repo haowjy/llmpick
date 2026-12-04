@@ -246,6 +246,21 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     setView(next);
   }
 
+  /** ←→: the previous or next model (or engine), keeping whatever is shown for it: its pairings, its details. */
+  function step(by: number) {
+    const here = grouped.indexOf(open ?? curGroup!);
+    // With pairings open, skip what has none to show. Like ↑↓, it stops at the ends.
+    const ahead = (by > 0 ? grouped.slice(here + 1) : grouped.slice(0, here).reverse()).filter((g) => !open || g.rows.length);
+    const g = ahead[0];
+    if (!g) return;
+    setGroupSel(g.key);
+    setDetailScroll(0);
+    if (open) {
+      setSelected((g.rows.find(isLive) ?? g.rows[0]).profile.id);
+      setPicked(g.key);
+    }
+  }
+
   function move(by: number) {
     if (detailOpen) {
       setDetailScroll((n) => Math.max(0, Math.min(Math.max(0, detailRows.length - 1), n + by)));
@@ -283,6 +298,8 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     setFlash(null);
     if (key.upArrow || input === "k") return move(-1);
     if (key.downArrow || input === "j") return move(1);
+    if (key.leftArrow) return step(-1);
+    if (key.rightArrow) return step(1);
     if (key.escape) return detailOpen ? setDetailOpen(false) : open ? (setGroupSel(open.key), setPicked(null)) : setFilter("");
     if (input === "q") return exit();
     if (input === "/") return (setDetailOpen(false), setPicked(null), setFiltering(true));
@@ -306,6 +323,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   // The key bar, in order. Every key keeps its place; one that does nothing right now is dimmed.
   const keys: [string, string, boolean][] = [
     ["↑↓", detailOpen ? "scroll" : "move", modal || (!detailOpen && (open ? list.length : grouped.length) <= 1)],
+    ["←→", `${view}s`, modal || grouped.length <= 1],
     ["enter", enterWhat, modal || !enterable || (!!busy && !!open)],
     ["s", "stop", modal || (busy ? working.current?.kind !== "start" : !serving.length)],
     ["r", "restart", modal || !!busy || !serving.length],

@@ -142,7 +142,9 @@ it, serve something else, and occasionally look into one profile.
   `tab` switches) with its size or install state and how many pairings it has. `enter` swaps the
   list for that model's engines (or that engine's models), each with its state word from
   `phase()`, speed and profile id when it differs from the model id; `enter` there starts it and
-  `esc` goes back. `tab` from a pairing opens the other list with the cursor on that pairing's
+  `esc` goes back. `←→` step to the previous or next model (or engine) from anywhere, keeping
+  what is shown for it (its pairings, its details), so one can compare without backing out; they
+  stop at the ends, as `↑↓` do. `tab` from a pairing opens the other list with the cursor on that pairing's
   engine (or model), so a user can come at one profile from either side. A model or engine no
   profile uses is listed with `no engine set up` or `no model set up` and can be found by its own
   name in the filter. Rows sit four columns in (cursor, marker) and

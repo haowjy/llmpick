@@ -23,8 +23,8 @@ swaps to another when you ask.
 │   · vllm       engine missing  95 pub  qwen3-32b-q4-vllm                                │
 ╰─────────────────────────────────────────────────────────────────────────────────────────╯
 
-  ↑↓ move  enter restart  s stop  r restart  l logs  space details  esc back  tab engines
-  / filter  q quit
+  ↑↓ move  ←→ models  enter restart  s stop  r restart  l logs  space details  esc back
+  tab engines  / filter  q quit
 ```
 
 The picture shows one model opened: the dashboard starts on the list of models (or engines,
