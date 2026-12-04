@@ -117,10 +117,16 @@ export function stopQuestion(id: string, stops: string[]): string | null {
   return stops.length === 1 && stops[0] === id ? `Restart ${id}?` : `Stop ${stops.join(", ")} and start ${id}?`;
 }
 
-type Rows = [string, string][];
+/**
+ * Where a detail row leads when chosen in the dashboard: another thing's details, a page or
+ * folder opened outside, or a download. The command line prints the rows and ignores this.
+ */
+export type Go = { to: "profile" | "model" | "engine"; id: string } | { open: string } | { download: string };
+export type Row = [label: string, value: string, go?: Go];
+type Rows = Row[];
 const collect = () => {
   const rows: Rows = [];
-  return { rows, add: (label: string, value: string | undefined) => void (value && rows.push([label, value])) };
+  return { rows, add: (label: string, value: string | undefined, go?: Go) => void (value && rows.push(go ? [label, value, go] : [label, value])) };
 };
 
 /** A model's size on disk, or that it is not downloaded, and how it compares with this machine's memory. */
@@ -130,11 +136,18 @@ export function modelSummary(m: ModelStatus): string {
   return m.fit === "too big" ? red(`${size}  won't fit`) : m.fit === "tight" ? yellow(`${size}  tight`) : size;
 }
 
-/** One line per profile: its marker, the other side of the pairing, its state, and its id when that differs from the model's. */
-function pairings(list: ProfileStatus[], name: (s: ProfileStatus) => string): string | undefined {
-  if (!list.length) return undefined;
+/**
+ * One row per profile, labelled only on the first: its marker, the other side of the pairing,
+ * its state, its speed, and its id when that differs from the model's. Each leads to the profile.
+ */
+function pairings(add: ReturnType<typeof collect>["add"], label: string, list: ProfileStatus[], name: (s: ProfileStatus) => string) {
+  if (!list.length) return add(label, dim("none set up: add a profile for it"));
   const w = Math.max(...list.map((s) => visible(name(s))));
-  return list.map((s) => `${phase(s).dot} ${pad(name(s), w)}  ${phase(s).label}${s.profile.id === s.profile.model.id ? "" : dim(`  ${s.profile.id}`)}`).join("\n");
+  const sw = Math.max(...list.map((s) => visible(phase(s).label)));
+  for (const [i, s] of list.entries()) {
+    const sp = speed(s);
+    add(i ? " " : label, `${phase(s).dot} ${pad(name(s), w)}  ${pad(phase(s).label, sw)}${sp ? `  ${sp} tok/s` : ""}${s.profile.id === s.profile.model.id ? "" : dim(`  ${s.profile.id}`)}`, { to: "profile", id: s.profile.id });
+  }
 }
 
 /** Everything about one model: its files, where they come from, what they take on disk, and the engines set up for it. */
@@ -147,10 +160,11 @@ export function modelDetail(m: ModelStatus, snap: Snapshot): Rows {
   add("state", present.length < m.files.length ? yellow("not downloaded") : m.fit === "too big" ? red(`won't fit: more than this machine's ${room}`) : m.fit === "tight" ? yellow(`downloaded, tight: more than the GPU holds`) : `downloaded, fits in ${room}`);
   for (const f of m.files) add(f.key, f.size === null ? `${red("✗")} ${f.name} ${red("missing")}` : `${green("✓")} ${f.name} ${dim(gb(f.size))}`);
   add("on disk", present.length ? gb(present.reduce((sum, f) => sum + f.size!, 0)) : "nothing yet");
-  add("folder", m.model.dir);
-  add("from", huggingFace(m.model));
-  if (present.length < m.files.length && m.model.repo && list.length) add("download", `llmpick download ${list[0].profile.id}`);
-  add("engines", pairings(list, (s) => engineLabel(s)) ?? dim("none set up: add a profile for it"));
+  add("folder", m.model.dir, { open: m.model.dir });
+  const page = huggingFace(m.model);
+  add("from", page, page ? { open: page } : undefined);
+  if (present.length < m.files.length && m.model.repo && list.length) add("download", `llmpick download ${list[0].profile.id}`, { download: list[0].profile.id });
+  pairings(add, "engines", list, (s) => engineLabel(s));
   return rows;
 }
 
@@ -160,7 +174,7 @@ export function engineDetail(e: EngineStatus, snap: Snapshot): Rows {
   add("state", e.bin ? "installed" : red(`not installed (${e.engine.requires ?? e.engine.bin})`));
   add("program", e.bin ?? e.engine.bin);
   add("version", e.engine.version);
-  add("models", pairings(snap.profiles.filter((s) => s.profile.engine === e.engine), (s) => s.profile.model.id) ?? dim("none set up: add a profile for it"));
+  pairings(add, "models", snap.profiles.filter((s) => s.profile.engine === e.engine), (s) => s.profile.model.id);
   return rows;
 }
 
@@ -172,9 +186,9 @@ export function detail(s: ProfileStatus, snap: Snapshot): Rows {
   // First, because the dashboard's list shows only a marker and this is where the word is.
   add("state", phase(s).label + (s.unit.since ? ` for ${ago(s.unit.since)}` : ""));
   add("endpoint", endpoint(p));
-  add("model", `${p.model.id}  ${modelSummary(m)}`);
-  add("engine", `${engineLabel(s)}  ${s.bin ? dim(s.bin) : red(`not installed (${p.engine.requires ?? p.engine.bin})`)}`);
-  if (missing(s).length && p.model.repo) add("download", `llmpick download ${p.id}`);
+  add("model", `${p.model.id}  ${modelSummary(m)}`, { to: "model", id: p.model.id });
+  add("engine", `${engineLabel(s)}  ${s.bin ? dim(s.bin) : red(`not installed (${p.engine.requires ?? p.engine.bin})`)}`, { to: "engine", id: p.engine.id });
+  if (missing(s).length && p.model.repo) add("download", `llmpick download ${p.id}`, { download: p.id });
   add("context", p.context);
   add("published", p.published && `${p.published} ${dim("tok/s")}`);
   add("measured", p.local && `${p.local} ${dim("tok/s here")}`);

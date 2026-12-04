@@ -8,8 +8,8 @@ import { useEffect, useRef, useState } from "react";
 import { Box, Text, render, useApp, useInput, useWindowSize } from "ink";
 import Spinner from "ink-spinner";
 import { type Config, matchText, search } from "./config";
-import { type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, attach, endpoint, isLive, live, logCommand, missing, noHf, plan, serve, snapshot, stopAll, sync } from "./runtime";
-import { COLUMNS, ago, detail, dim, engineDetail, modelDetail, engineLabel, engineTitle, gb, harnessLine, memoryLine, mib, pad, phase, speed, stopQuestion, visible } from "./ui";
+import { type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, attach, endpoint, reveal, isLive, live, logCommand, missing, noHf, plan, serve, snapshot, stopAll, sync } from "./runtime";
+import { COLUMNS, type Go, type Row, ago, detail, dim, engineDetail, modelDetail, engineLabel, engineTitle, gb, harnessLine, memoryLine, mib, pad, phase, speed, stopQuestion, visible } from "./ui";
 
 type Flash = { text: string; error: boolean };
 type View = "model" | "engine";
@@ -88,6 +88,22 @@ function groups(snap: Snapshot, view: View, matches: Set<string>, headingMatches
   });
 }
 
+type Target = { title: string; rows: Row[] };
+/** The details of a profile, model or engine, by id; null when it has gone from the config. */
+function describe(snap: Snapshot, at: Extract<Go, { to: string }>): Target | null {
+  if (at.to === "profile") {
+    const s = snap.profiles.find((x) => x.profile.id === at.id);
+    return s ? { title: s.profile.id, rows: detail(s, snap) } : null;
+  }
+  if (at.to === "model") {
+    const m = snap.models.find((x) => x.model.id === at.id);
+    return m ? { title: `${m.model.id}  model`, rows: modelDetail(m, snap) } : null;
+  }
+  const e = snap.engines.find((x) => x.engine.id === at.id);
+  return e ? { title: `${engineTitle(e.engine)}  engine`, rows: engineDetail(e, snap) } : null;
+}
+const goWhat = (go: Go | undefined) => (!go ? "—" : "to" in go ? `${go.to} details` : "open" in go ? (go.open.startsWith("http") ? "open page" : "open folder") : "download");
+
 function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const { exit, suspendTerminal } = useApp();
   const { columns, rows } = useWindowSize();
@@ -99,7 +115,9 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const [filter, setFilter] = useState("");
   const [filtering, setFiltering] = useState(false);
   const [detailOpen, setDetailOpen] = useState(false);
-  const [detailScroll, setDetailScroll] = useState(0);
+  /** The detail row the cursor is on, and the details opened from details (enter), newest last; esc goes back through them. */
+  const [detailSel, setDetailSel] = useState(0);
+  const [trail, setTrail] = useState<Extract<Go, { to: string }>[]>([]);
   const [view, setView] = useState<View>("model");
   const [flash, setFlash] = useState<Flash | null>(first.problems.length ? { text: `Harness not updated: ${first.problems[0]}`, error: true } : null);
   const [ask, setAsk] = useState<Ask | null>(null);
@@ -128,15 +146,13 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const serving = live(snap);
   const crashed = snap.profiles.filter((s) => s.unit.state === "failed");
   const todo = cur && plan(snap, cur);
-  // Details follow the cursor: the pairing when one is open, else the model or engine it is on.
-  const target: { title: string; rows: [string, string][] } | null = cur
-    ? { title: cur.profile.id, rows: detail(cur, snap) }
-    : !curGroup
-      ? null
-      : view === "model"
-        ? { title: curGroup.title, rows: modelDetail(snap.models.find((m) => m.model.id === curGroup.key)!, snap) }
-        : { title: curGroup.title, rows: engineDetail(snap.engines.find((e) => e.engine.id === curGroup.key)!, snap) };
+  // Details follow the cursor (the pairing when one is open, else the model or engine it is on),
+  // unless a detail row was followed to something else.
+  const at: Extract<Go, { to: string }> | null = trail.at(-1) ?? (cur ? { to: "profile", id: cur.profile.id } : curGroup ? { to: view, id: curGroup.key } : null);
+  const target = at && describe(snap, at);
   const detailRows = detailOpen && target ? target.rows : [];
+  const row = detailRows[Math.min(detailSel, detailRows.length - 1)];
+  const closeDetails = () => (setDetailOpen(false), setTrail([]), setDetailSel(0));
 
   const say = (text: string, error = false) => setFlash({ text: text.split("\n")[0], error });
   /** How an action ended: its message, or the harness config that could not follow it. The panels already show that it worked. */
@@ -246,6 +262,15 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     setView(next);
   }
 
+  /** Enter on a detail row: open what it names, open its page or folder outside, or fetch the model. */
+  function follow(go: Go | undefined) {
+    if (!go) return;
+    if ("to" in go) return (setTrail([...trail, go]), setDetailSel(0));
+    if ("open" in go) return (reveal(go.open), say(`Opened ${go.open}`));
+    const s = snap.profiles.find((x) => x.profile.id === go.download);
+    if (s && !working.current) start(s);
+  }
+
   /** ←→: the previous or next model (or engine), keeping whatever is shown for it: its pairings, its details. */
   function step(by: number) {
     const here = grouped.indexOf(open ?? curGroup!);
@@ -254,7 +279,8 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     const g = ahead[0];
     if (!g) return;
     setGroupSel(g.key);
-    setDetailScroll(0);
+    setTrail([]);
+    setDetailSel(0);
     if (open) {
       setSelected((g.rows.find(isLive) ?? g.rows[0]).profile.id);
       setPicked(g.key);
@@ -262,10 +288,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   }
 
   function move(by: number) {
-    if (detailOpen) {
-      setDetailScroll((n) => Math.max(0, Math.min(Math.max(0, detailRows.length - 1), n + by)));
-      return;
-    }
+    if (detailOpen) return setDetailSel((n) => Math.max(0, Math.min(detailRows.length - 1, n + by)));
     // From the previous value, so two arrow presses in one tick both count.
     if (!open) {
       if (!grouped.length) return;
@@ -300,10 +323,11 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     if (key.downArrow || input === "j") return move(1);
     if (key.leftArrow) return step(-1);
     if (key.rightArrow) return step(1);
-    if (key.escape) return detailOpen ? setDetailOpen(false) : open ? (setGroupSel(open.key), setPicked(null)) : setFilter("");
+    if (key.escape) return detailOpen ? (trail.length ? (setTrail(trail.slice(0, -1)), setDetailSel(0)) : closeDetails()) : open ? (setGroupSel(open.key), setPicked(null)) : setFilter("");
     if (input === "q") return exit();
-    if (input === "/") return (setDetailOpen(false), setPicked(null), setFiltering(true));
-    if ((input === "i" || input === " ") && (target || detailOpen)) return (setDetailScroll(0), setDetailOpen(!detailOpen));
+    if (input === "/") return (closeDetails(), setPicked(null), setFiltering(true));
+    if ((input === "i" || input === " ") && (target || detailOpen)) return detailOpen ? closeDetails() : (setDetailSel(0), setDetailOpen(true));
+    if (key.return && detailOpen) return follow(row?.[2]);
     if (key.tab && !detailOpen) return swapView();
     if (key.return && !open && curGroup) return pick(curGroup);
     if (input === "s") return stopServing();
@@ -322,13 +346,13 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const enterable = open ? !!cur && todo?.kind !== "blocked" : !!curGroup?.rows.length;
   // The key bar, in order. Every key keeps its place; one that does nothing right now is dimmed.
   const keys: [string, string, boolean][] = [
-    ["↑↓", detailOpen ? "scroll" : "move", modal || (!detailOpen && (open ? list.length : grouped.length) <= 1)],
+    ["↑↓", "move", modal || (!detailOpen && (open ? list.length : grouped.length) <= 1)],
     ["←→", `${view}s`, modal || grouped.length <= 1],
-    ["enter", enterWhat, modal || !enterable || (!!busy && !!open)],
+    ["enter", detailOpen ? goWhat(row?.[2]) : enterWhat, modal || (detailOpen ? !row?.[2] : !enterable || (!!busy && !!open))],
     ["s", "stop", modal || (busy ? working.current?.kind !== "start" : !serving.length)],
     ["r", "restart", modal || !!busy || !serving.length],
     ["l", "logs", modal || !!busy || !cur],
-    ["space", detailOpen ? "list" : "details", modal || (!target && !detailOpen)],
+    ["space", detailOpen ? "close" : "details", modal || (!target && !detailOpen)],
     ["esc", "back", modal || (!open && !detailOpen && !filter)],
     ["tab", `${other}s`, modal || detailOpen],
     ["/", "filter", modal],
@@ -366,6 +390,13 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   }
   listScroll.current = scrollStart;
   const scrollHint = total > listBudget ? `${scrollStart > 0 ? "↑" : ""}${scrollStart + listBudget < total ? "↓" : ""}` : "";
+  // The view moves only when the selected detail row would leave it; a value can take several lines.
+  let detailStart = 0;
+  for (let used = 0, i = Math.min(detailSel, detailRows.length - 1); i >= 0; i--) {
+    used += detailRows[i][1].split("\n").length;
+    if (used > listBudget + 1) break;
+    detailStart = i;
+  }
 
   const listRight = filtering
     ? `/${filter}▏`
@@ -408,13 +439,17 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
       </Panel>
 
       {detailOpen && target ? (
-        <Panel title={target.title} right={detailScroll > 0 ? "↑  esc: back" : "esc: back"} clip>
-          {detailRows.slice(detailScroll).map(([k, v], idx) => (
-            <Box key={`${k}-${idx}`} flexShrink={0}>
-              <Box width={10} flexShrink={0}><Text dimColor>{k}</Text></Box>
-              <Text wrap="wrap">{v}</Text>
-            </Box>
-          ))}
+        <Panel title={target.title} right={`${detailStart > 0 ? "↑  " : ""}esc: back`} clip>
+          {detailRows.slice(detailStart).map(([k, v, go], idx) => {
+            const on = detailStart + idx === Math.min(detailSel, detailRows.length - 1);
+            return (
+              <Box key={`${k}-${idx}`} flexShrink={0}>
+                <Box width={2} flexShrink={0}><Text color="cyan">{on ? "❯" : ""}</Text></Box>
+                <Box width={10} flexShrink={0}><Text dimColor={!on} bold={on}>{k}</Text></Box>
+                <Text wrap="wrap" bold={on && !!go}>{v}</Text>
+              </Box>
+            );
+          })}
         </Panel>
       ) : (
         <Panel title={open ? open.title : view === "model" ? "Models" : "Engines"} right={listRight} clip>

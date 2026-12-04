@@ -152,8 +152,12 @@ it, serve something else, and occasionally look into one profile.
 - **Details** follow the cursor and are hidden until asked for: on a model, its files, size on
   disk, folder, Hugging Face page, fit and the engines set up for it; on an engine, its program,
   full version and models; on a pairing, how it runs (state, endpoint, model and engine in one
-  line each, context, speeds, command). `llmpick show` prints the same three. `space` or `i` swaps
-  the list for them in the same place (scrollable with `↑↓`), and `space`, `i` or `esc` swaps back.
+  line each, context, speeds, command). `llmpick show` prints the same three. In the dashboard
+  `↑↓` move a cursor over the rows (the view moves only to keep it in sight), and `enter` follows
+  a row that leads somewhere: a pairing or a model or engine line opens those details (`esc` steps
+  back through them), the Hugging Face page or the folder opens outside, `download` fetches.
+  The rows carry where they lead (`Go` in `ui.ts`), so the command line prints the same rows
+  and ignores it. `space` or `i` swaps the list for them in the same place (scrollable with `↑↓`), and `space`, `i` or `esc` swaps back.
 - **Bottom two lines:** a question (with `y yes  n no` kept visible on the right while long
   questions wrap), filter input, progress or result, then the keys. Every key keeps its
   position; one that does nothing right now is dimmed, and `enter` names its current action

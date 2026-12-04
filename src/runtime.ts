@@ -150,6 +150,11 @@ async function systemctl(...args: string[]): Promise<string> {
 }
 
 /** Runs a command on the user's terminal. Ctrl-C ends the command, not llmpick. */
+/** Opens a web page or a folder in the desktop's own app (the browser, Finder or the file manager). */
+export function reveal(target: string): void {
+  Bun.spawn([host() === "darwin" ? "open" : "xdg-open", target], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+}
+
 export async function attach(cmd: string[]): Promise<number> {
   const quiet = () => {};
   process.on("SIGINT", quiet);

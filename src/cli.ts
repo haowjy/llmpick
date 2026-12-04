@@ -10,7 +10,7 @@ import example from "../profiles.example.toml" with { type: "text" };
 import { version } from "../package.json";
 import { type Config, type Profile, UserError, configPath, loadConfig, resolve, search } from "./config";
 import { type ProfileStatus, type Snapshot, askVersions, attach, endpoint, freeSpace, huggingFace, live, logCommand, missing, noHf, plan, serve, snapshot, statusOf, stopAll, sync } from "./runtime";
-import { COLUMNS, ago, bold, detail, dim, engineDetail, engineLabel, modelDetail, harnessLine, memoryLine, mib, pad, phase, red, speed, stopQuestion, visible } from "./ui";
+import { COLUMNS, type Row, ago, bold, detail, dim, engineDetail, engineLabel, modelDetail, harnessLine, memoryLine, mib, pad, phase, red, speed, stopQuestion, visible } from "./ui";
 
 const HELP = `llmpick: choose which local model is served, and see and stop what is.
 
@@ -90,7 +90,7 @@ function printList(list: ProfileStatus[], json: boolean) {
   for (const s of list) console.log(`${phase(s).dot} ${pad(bold(s.profile.id), idW)}  ${pad(phase(s).label, 14)}  ${pad(speed(s), speedW)}  ${dim(engineLabel(s))}`);
 }
 
-function printRows(title: string, rows: [string, string][]) {
+function printRows(title: string, rows: Row[]) {
   console.log(title);
   for (const [k, v] of rows) console.log(`  ${pad(dim(k), 10)} ${v.replaceAll("\n", "\n" + " ".repeat(13))}`);
 }
