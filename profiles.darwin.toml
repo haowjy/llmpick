@@ -1,0 +1,16 @@
+[engines.llamacpp]
+name = "llama.cpp"
+version = "b0000"
+version_command = ["llama-server", "--version"]
+bin = "llama-server"
+
+# Apple Silicon starter. One model at a time on unified memory; do not KeepAlive three judges.
+[profiles."qwen3-14b-q4"]
+engine = "llamacpp"
+port = 18080
+context = "32K"
+note = "Fits comfortably on a 48 GB Mac. llama.cpp uses Metal; no -ngl."
+dir = "~/models"
+repo = "Qwen/Qwen3-14B-GGUF"
+files = { weights = "Qwen3-14B-Q4_K_M.gguf" }
+args = ["-m", "{weights}", "-c", "32768", "-fa", "on", "--host", "127.0.0.1", "--port", "{port}"]

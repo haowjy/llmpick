@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 import guide from "../AGENTS.md" with { type: "text" };
+import darwinProfiles from "../profiles.darwin.toml" with { type: "text" };
 import example from "../profiles.example.toml" with { type: "text" };
 import { version } from "../package.json";
 import { type Profile, UserError, configPath, loadConfig, resolve, search } from "./config";
@@ -111,8 +112,13 @@ async function main() {
     const path = configPath();
     if (existsSync(path)) throw new UserError(`${path} already exists; edit it instead.`);
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, example);
-    return console.log(`Wrote ${path}\nEdit it to describe your engines and models, then run: llmpick ls`);
+    const apple = process.platform === "darwin";
+    const body = apple
+      ? example.replace(/\[engines\.llamacpp\][\s\S]*?(?=\n# HARNESSES)/, `${darwinProfiles.trim()}\n\n`)
+      : example;
+    writeFileSync(path, body);
+    const kind = apple ? "Apple Silicon, llama.cpp on Metal, qwen3-14b-q4" : "Linux, llama.cpp with GPU offload, qwen3-14b-q4";
+    return console.log(`Wrote ${path}\nStarter: ${kind}\nPut llama-server on PATH, then: llmpick download qwen3-14b-q4`);
   }
   const cfg = await askVersions(loadConfig());
   // Asks only a person: a script or agent that runs a command means it.

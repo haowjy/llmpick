@@ -1,15 +1,17 @@
 // What is serving, and starting and stopping it.
 //
-// Each served profile is a systemd user unit named llmpick-<id>.service.
-// systemd holds the truth about what runs, so llmpick keeps no state file:
-// a server outlives the shell that started it, its output goes to the
-// journal, and status is correct after a crash or a reboot.
+// Each served profile is a user job the OS supervises: a systemd user unit
+// `llmpick-<id>.service` on Linux, or a launchd job `dev.llmpick.<id>` on
+// macOS. The supervisor holds the truth about what runs, so llmpick keeps no
+// state file: a server outlives the shell that started it, and status is
+// correct after a crash or a reboot.
 
-import { existsSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { type Config, type Harness, type ModelFile, type Profile, type Served, UserError } from "./config";
 import { connect, connected, variables } from "./harness";
 
-const unitName = (id: string) => `llmpick-${id}.service`;
 const READY_TIMEOUT_SECONDS = 900;
 /** How to run llmpick again: the compiled executable alone, or bun and this source. */
 const SELF = Bun.main.startsWith("/$bunfs/") ? [process.execPath] : [process.execPath, Bun.main];
@@ -19,6 +21,26 @@ const SELF = Bun.main.startsWith("/$bunfs/") ? [process.execPath] : [process.exe
  * systemd-run has no % specifiers, so only the quote and the backslash need escaping.
  */
 const word = (a: string) => `"${a.replace(/[\\"]/g, "\\$&")}"`;
+const shWord = (a: string) => `'${a.replace(/'/g, `'\\''`)}'`;
+const xml = (a: string) => a.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+function host(): "linux" | "darwin" {
+  if (process.platform === "linux") return "linux";
+  if (process.platform === "darwin") return "darwin";
+  throw new UserError(`llmpick runs on Linux (systemd) or macOS (launchd), not ${process.platform}`);
+}
+
+const unitName = (id: string) => `llmpick-${id}.service`;
+const jobLabel = (id: string) => `dev.llmpick.${id}`;
+const uid = () => process.getuid!();
+const launchDomain = () => `gui/${uid()}`;
+const unitDir = () => join(homedir(), "Library/Application Support/llmpick/units");
+const logDir = () => join(homedir(), "Library/Logs/llmpick");
+const plistPath = (id: string) => join(unitDir(), `${jobLabel(id)}.plist`);
+const logPath = (id: string) => join(logDir(), `${id}.log`);
+
+const envKeys = (cfg: Config) =>
+  ["PATH", "XDG_CONFIG_HOME", "LLMPICK_CONFIG", ...variables(cfg.harnesses)].filter((k) => process.env[k] !== undefined);
 
 export type Unit = {
   state: "stopped" | "starting" | "running" | "stopping" | "failed";
@@ -108,8 +130,11 @@ const STATES: Record<string, Unit["state"]> = {
   inactive: "stopped", // also what systemd reports for a unit that does not exist
 };
 
+const stopped = (): Unit => ({ state: "stopped", pid: null, since: null, ram: null, cache: null, swap: null, exitCode: null });
+
 /** The units of these profiles, from one systemctl call. */
-async function units(ids: string[]): Promise<Map<string, Unit>> {
+async function linuxUnits(ids: string[]): Promise<Map<string, Unit>> {
+  if (!ids.length) return new Map();
   const out = await systemctl(
     "show", ...ids.map(unitName), "--timestamp=unix",
     "-p", "Id,ActiveState,MainPID,ActiveEnterTimestamp,ControlGroup,MemorySwapCurrent,ExecMainStatus",
@@ -135,6 +160,38 @@ async function units(ids: string[]): Promise<Map<string, Unit>> {
     });
   }
   return new Map(ids.map((id) => [id, found.get(unitName(id))!]));
+}
+
+async function darwinRam(pid: number): Promise<{ ram: number | null; since: number | null }> {
+  const { out, code } = await run(["ps", "-o", "rss=,lstart=", "-p", String(pid)]);
+  if (code !== 0 || !out.trim()) return { ram: null, since: null };
+  const m = out.trim().match(/^(\d+)\s+(.+)$/);
+  if (!m) return { ram: null, since: null };
+  const since = Date.parse(m[2]);
+  return { ram: Number(m[1]) * 1024, since: Number.isFinite(since) ? Math.floor(since / 1000) : null };
+}
+
+async function darwinUnit(id: string): Promise<Unit> {
+  const printed = await run(["launchctl", "print", `${launchDomain()}/${jobLabel(id)}`]);
+  if (printed.code !== 0) return stopped();
+  const text = printed.out;
+  const pid = Number(text.match(/^\s*pid = (\d+)/m)?.[1] ?? 0);
+  const exitRaw = text.match(/^\s*last exit code = (\d+)/m)?.[1];
+  const exitCode = exitRaw !== undefined ? Number(exitRaw) : null;
+  if (pid > 0) {
+    const mem = await darwinRam(pid);
+    return { state: "running", pid, since: mem.since, ram: mem.ram, cache: null, swap: null, exitCode: null };
+  }
+  if (exitCode && exitCode !== 0) return { ...stopped(), state: "failed", exitCode };
+  return stopped();
+}
+
+async function darwinUnits(ids: string[]): Promise<Map<string, Unit>> {
+  return new Map(await Promise.all(ids.map(async (id) => [id, await darwinUnit(id)] as const)));
+}
+
+async function units(ids: string[]): Promise<Map<string, Unit>> {
+  return host() === "darwin" ? darwinUnits(ids) : linuxUnits(ids);
 }
 
 async function healthy(p: Profile): Promise<boolean> {
@@ -239,25 +296,113 @@ export function plan(snap: Snapshot, s: ProfileStatus): Plan {
   return { kind: "go", stops: live(snap).map((x) => x.profile.id) };
 }
 
+async function stopOne(id: string): Promise<void> {
+  if (host() === "linux") {
+    await systemctl("stop", unitName(id));
+    return;
+  }
+  await run(["launchctl", "bootout", `${launchDomain()}/${jobLabel(id)}`]);
+  try {
+    unlinkSync(plistPath(id));
+  } catch {
+    // already gone
+  }
+}
+
 /** Stops everything llmpick is serving and returns the ids it stopped. */
 export async function stopAll(cfg: Config): Promise<{ stopped: string[]; problems: string[] }> {
-  const stopped = live(await snapshot(cfg)).map((s) => s.profile.id);
-  for (const id of stopped) await systemctl("stop", unitName(id));
+  const stoppedIds = live(await snapshot(cfg)).map((s) => s.profile.id);
+  for (const id of stoppedIds) await stopOne(id);
   // The unit's stop hook has synced already, unless an older llmpick started the unit or the hook's path has gone.
-  return { stopped, problems: (await sync(cfg)).problems };
+  return { stopped: stoppedIds, problems: (await sync(cfg)).problems };
 }
 
 export function logCommand(id: string, lines: number, follow: boolean): string[] {
+  if (host() === "darwin") {
+    const path = logPath(id);
+    return follow ? ["tail", "-n", String(lines), "-F", path] : ["tail", "-n", String(lines), path];
+  }
   return ["journalctl", "--user", "-u", unitName(id), "-o", "cat", "-n", String(lines), follow ? "-f" : "--no-pager"];
 }
 
 const logTail = async (id: string, lines: number) => (await run(logCommand(id, lines, false))).out.trimEnd();
 
 async function portHolder(port: number): Promise<string | null> {
+  if (host() === "darwin") {
+    const { out } = await run(["lsof", "-nP", `-iTCP:${port}`, "-sTCP:LISTEN"]);
+    const line = out.trim().split("\n")[1];
+    if (!line) return null;
+    const parts = line.split(/\s+/);
+    return `${parts[0]} (pid ${parts[1]})`;
+  }
   const { out } = await run(["ss", "-ltnpH", `sport = :${port}`]);
   if (!out.trim()) return null;
   const m = out.match(/\(\("([^"]+)",pid=(\d+)/);
   return m ? `${m[1]} (pid ${m[2]})` : "another user's process";
+}
+
+function wrapForSync(bin: string, args: string[]): string {
+  return `trap ${shWord([...SELF, "sync"].join(" "))} EXIT; exec ${[bin, ...args].map(shWord).join(" ")}`;
+}
+
+function writePlist(id: string, cfg: Config, p: Profile, bin: string): void {
+  mkdirSync(unitDir(), { recursive: true });
+  mkdirSync(logDir(), { recursive: true });
+  const env = envKeys(cfg)
+    .map((k) => `    <key>${xml(k)}</key><string>${xml(process.env[k]!)}</string>`)
+    .join("\n");
+  const cwd = p.engine.cwd ? `  <key>WorkingDirectory</key><string>${xml(p.engine.cwd)}</string>\n` : "";
+  writeFileSync(
+    plistPath(id),
+    `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>${xml(jobLabel(id))}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-c</string>
+    <string>${xml(wrapForSync(bin, p.args))}</string>
+  </array>
+${cwd}  <key>EnvironmentVariables</key>
+  <dict>
+${env}
+  </dict>
+  <key>StandardOutPath</key><string>${xml(logPath(id))}</string>
+  <key>StandardErrorPath</key><string>${xml(logPath(id))}</string>
+  <key>KeepAlive</key><false/>
+  <key>RunAtLoad</key><false/>
+  <key>ProcessType</key><string>Interactive</string>
+</dict>
+</plist>
+`,
+  );
+}
+
+async function startLinux(cfg: Config, p: Profile, bin: string): Promise<void> {
+  const unit = unitName(p.id);
+  await run(["systemctl", "--user", "reset-failed", unit]); // clears a crashed earlier run; an error means there was none
+  const started = await run([
+    "systemd-run", "--user", "--quiet", `--unit=${unit}`,
+    `--description=llmpick ${p.id} (${p.engine.name} ${p.engine.version})`,
+    // The stop hook has to find the same files this run did, so it gets the variables they are found through.
+    ...envKeys(cfg).map((k) => `--setenv=${k}=${process.env[k]}`),
+    // Runs however the server ends, a crash included, so harnesses stop being offered a dead model.
+    `--property=ExecStopPost=-:${[...SELF, "sync"].map(word).join(" ")}`,
+    ...(p.engine.cwd ? [`--working-directory=${p.engine.cwd}`] : []),
+    "--", bin, ...p.args,
+  ]);
+  if (started.code !== 0) throw new UserError(`systemd would not start ${p.id}: ${started.err.trim()}`);
+}
+
+async function startDarwin(cfg: Config, p: Profile, bin: string): Promise<void> {
+  await run(["launchctl", "bootout", `${launchDomain()}/${jobLabel(p.id)}`]);
+  writePlist(p.id, cfg, p, bin);
+  const started = await run(["launchctl", "bootstrap", launchDomain(), plistPath(p.id)]);
+  if (started.code !== 0) throw new UserError(`launchd would not start ${p.id}: ${started.err.trim() || started.out.trim()}`);
+  const kicked = await run(["launchctl", "kickstart", "-k", `${launchDomain()}/${jobLabel(p.id)}`]);
+  if (kicked.code !== 0) throw new UserError(`launchd would not start ${p.id}: ${kicked.err.trim() || kicked.out.trim()}`);
 }
 
 /**
@@ -275,27 +420,14 @@ export async function serve(cfg: Config, p: Profile, onStage: (stage: string, de
 
   for (const id of todo.stops) {
     onStage(`stopping ${id}`, "");
-    await systemctl("stop", unitName(id));
+    await stopOne(id);
   }
   const holder = await portHolder(p.port);
   if (holder) throw new UserError(`Cannot start ${p.id}: port ${p.port} is held by ${holder}, which llmpick did not start`);
 
   onStage(`starting ${p.id}`, "");
-  const unit = unitName(p.id);
-  await run(["systemctl", "--user", "reset-failed", unit]); // clears a crashed earlier run; an error means there was none
-  const started = await run([
-    "systemd-run", "--user", "--quiet", `--unit=${unit}`,
-    `--description=llmpick ${p.id} (${p.engine.name} ${p.engine.version})`,
-    // The stop hook has to find the same files this run did, so it gets the variables they are found through.
-    ...["PATH", "XDG_CONFIG_HOME", "LLMPICK_CONFIG", ...variables(cfg.harnesses)]
-      .filter((k) => process.env[k] !== undefined)
-      .map((k) => `--setenv=${k}=${process.env[k]}`),
-    // Runs however the server ends, a crash included, so harnesses stop being offered a dead model.
-    `--property=ExecStopPost=-:${[...SELF, "sync"].map(word).join(" ")}`,
-    ...(p.engine.cwd ? [`--working-directory=${p.engine.cwd}`] : []),
-    "--", s.bin!, ...p.args,
-  ]);
-  if (started.code !== 0) throw new UserError(`systemd would not start ${p.id}: ${started.err.trim()}`);
+  if (host() === "darwin") await startDarwin(cfg, p, s.bin!);
+  else await startLinux(cfg, p, s.bin!);
 
   for (let seconds = 0; ; seconds++) {
     const u = (await units([p.id])).get(p.id)!;
@@ -314,5 +446,7 @@ export async function serve(cfg: Config, p: Profile, onStage: (stage: string, de
 export async function freeSpace(dir: string): Promise<string> {
   let d = dir; // the folder may not exist before the first download
   while (!existsSync(d)) d = d.replace(/\/[^/]*$/, "") || "/";
-  return (await run(["df", "-h", "--output=avail", d])).out.trim().split("\n").pop()!.trim();
+  const line = (await run(["df", "-Pk", d])).out.trim().split("\n").pop()!;
+  const kb = Number(line.split(/\s+/)[3]);
+  return Number.isFinite(kb) ? `${(kb / 1024 / 1024).toFixed(1)} GB` : line;
 }

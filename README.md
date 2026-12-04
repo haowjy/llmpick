@@ -4,7 +4,8 @@ Choose which local model is served on your machine, and see and stop what is ser
 
 llmpick is a small controller for local inference servers such as llama.cpp's `llama-server`.
 You describe your engines and models once in a TOML file. llmpick starts one as a systemd user
-service, shows what is running and where its memory is, and swaps to another when you ask.
+service on Linux, or a launchd job on macOS, shows what is running and where its memory is, and
+swaps to another when you ask.
 
 ```
   llmpick                                        GPU ██████████████░░ 21.2 GB of 24.0 GB
@@ -27,9 +28,9 @@ service, shows what is running and where its memory is, and swaps to another whe
 
 ## Why
 
-- **It always knows what is serving.** The server runs as a systemd user unit, so llmpick asks
-  systemd instead of keeping a PID file that goes stale. The server outlives the terminal or
-  agent session that started it.
+- **It always knows what is serving.** The server runs as a systemd user unit on Linux or a
+  launchd job on macOS, so llmpick asks the OS instead of keeping a PID file that goes stale.
+  The server outlives the terminal or agent session that started it.
 - **One model at a time.** Starting a profile stops the one that is serving first, because a
   single GPU usually holds one model.
 - **Usable by scripts and coding agents.** Every action is a plain subcommand, and `status` and
@@ -39,20 +40,21 @@ service, shows what is running and where its memory is, and swaps to another whe
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/haowjy/llmpick/main/install.sh | sh
-llmpick init        # writes ~/.config/llmpick/profiles.toml for you to edit
+llmpick init        # writes ~/.config/llmpick/profiles.toml (llama.cpp + qwen3-14b-q4; Metal on Mac, -ngl on Linux)
 ```
 
-The installer downloads one self-contained executable for your processor (x86-64 or ARM64)
-from the [latest release](https://github.com/haowjy/llmpick/releases/latest), checks its
-SHA-256, and puts it in `~/.local/bin`. Set `LLMPICK_INSTALL_DIR` to put it elsewhere, or
+The installer downloads one self-contained executable for your processor (Linux x86-64 or
+ARM64, or macOS Apple Silicon) from the
+[latest release](https://github.com/haowjy/llmpick/releases/latest), checks its SHA-256, and
+puts it in `~/.local/bin`. Set `LLMPICK_INSTALL_DIR` to put it elsewhere, or
 `LLMPICK_VERSION=v0.1.0` to pick a release. Run the same line again to update.
 
 You need:
 
-- Linux with a systemd user session (systemd 244 or later)
+- Linux with a systemd user session (systemd 244 or later), or macOS on Apple Silicon (launchd)
 - at least one inference engine that serves HTTP and has a path that answers when it is ready
   (`GET /health` unless the engine's `health` setting names another)
-- optional: `nvidia-smi` for GPU readings, and the Hugging Face `hf` CLI for `llmpick download`
+- optional: `nvidia-smi` for GPU readings on Linux, and the Hugging Face `hf` CLI for `llmpick download`
 
 To run from source instead, with [Bun](https://bun.sh) (developed on 1.4):
 
@@ -136,13 +138,13 @@ name = "llama.cpp"
 version = "b0000"
 bin = "llama-server"
 
-[profiles."my-model"]
+[profiles."qwen3-14b-q4"]
 engine = "llamacpp"
-port = 8080
-dir = "/path/to/models/my-model"
-repo = "someone/My-Model-GGUF"
-files = { weights = "my-model-Q4_K_M.gguf" }
-args = ["-m", "{weights}", "--host", "127.0.0.1", "--port", "{port}"]
+port = 18080
+dir = "~/models"
+repo = "Qwen/Qwen3-14B-GGUF"
+files = { weights = "Qwen3-14B-Q4_K_M.gguf" }
+args = ["-m", "{weights}", "-c", "32768", "--host", "127.0.0.1", "--port", "{port}"]
 ```
 
 Then `llmpick show my-model` to check it, `llmpick download my-model` to fetch the files, and
@@ -153,10 +155,11 @@ downloaded, or a profile is serving is worked out on every run.
 
 ## How it works
 
-`llmpick start` runs the engine with `systemd-run --user` as the unit `llmpick-<id>.service`,
-then polls the unit and the engine's health path until the server answers. Status comes from
-`systemctl --user show`, logs from the journal, GPU figures from `nvidia-smi`, and the memory
-split from the unit's cgroup. There is no daemon and no state file.
+`llmpick start` runs the engine under the OS supervisor (systemd user unit `llmpick-<id>.service`
+on Linux, launchd job `dev.llmpick.<id>` on macOS), then polls the job and the engine's health
+path until the server answers. Status comes from that supervisor, logs from the journal on
+Linux or `~/Library/Logs/llmpick` on macOS, GPU figures from `nvidia-smi` when it is there,
+and the memory split from the unit's cgroup on Linux. There is no daemon and no state file.
 
 The design and code layout are in [.context/CONTEXT.md](.context/CONTEXT.md).
 
@@ -164,7 +167,7 @@ Reporting a problem and changing the code are covered in [CONTRIBUTING.md](CONTR
 
 ## Limits
 
-- Linux and systemd only.
+- Linux (systemd) and macOS Apple Silicon (launchd). No Intel Mac build yet.
 - Downloads come from Hugging Face only. Put files from elsewhere in the profile's `dir` yourself.
 - There are no automated tests yet.
 

@@ -8,7 +8,8 @@ Open an issue at <https://github.com/haowjy/llmpick/issues> with:
 - the output of `llmpick status --json`;
 - for a server that would not start or crashed, `llmpick logs <profile> -n 50`;
 - the profile and its engine from your `profiles.toml` (remove anything private);
-- `bun --version`, `systemctl --version | head -1`, and your distribution.
+- `bun --version`, and on Linux `systemctl --version | head -1` and your distribution; on
+  macOS `sw_vers`.
 
 One problem per issue. Before opening one, check that the engine starts when you run the
 command from `llmpick show <profile>` yourself: if it fails there too, the problem is the
@@ -19,9 +20,9 @@ engine or the profile, not llmpick.
 Read [.context/CONTEXT.md](.context/CONTEXT.md) first. It explains the three ideas the code
 rests on and what each file owns. The rules a change has to keep:
 
-- **No state file.** What is serving is always read from systemd.
+- **No state file.** What is serving is always read from systemd (Linux) or launchd (macOS).
 - **`runtime.ts` is the only file that touches the machine**: it alone runs `systemctl`,
-  `systemd-run`, `journalctl`, `nvidia-smi` and `ss`.
+  `systemd-run`, `journalctl`, `launchctl`, `nvidia-smi`, `ss` and `lsof`.
 - **`plan()` decides, `serve()` acts.** The command line and the dashboard only ask the
   question `plan()` raises. Do not add a start decision to either.
 - **`profiles.toml` holds only what cannot be checked.** Do not add a field for something

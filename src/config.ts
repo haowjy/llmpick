@@ -59,6 +59,12 @@ export type Config = { profiles: Profile[]; harnesses: Harness[] };
 
 export class UserError extends Error {}
 
+function expandHome(path: string): string {
+  if (path === "~") return homedir();
+  if (path.startsWith("~/")) return join(homedir(), path.slice(2));
+  return path;
+}
+
 /** ~/.config/llmpick/profiles.toml, unless LLMPICK_CONFIG names another file (for trying llmpick against dummy engines). */
 export function configPath(): string {
   return process.env.LLMPICK_CONFIG ?? join(process.env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "llmpick", "profiles.toml");
@@ -83,18 +89,26 @@ export function loadConfig(): Config {
     const cmd = e.version_command;
     if (cmd !== undefined && !(Array.isArray(cmd) && cmd.length && cmd.every((x) => typeof x === "string")))
       bad(`engines.${id}`, "needs `version_command` as a list of strings: a command and its arguments");
-    engines.set(id, { name: e.name ?? id, version: e.version ?? "", versionCommand: cmd, bin: e.bin, cwd: e.cwd, requires: e.requires, health: e.health ?? "/health" });
+    engines.set(id, {
+      name: e.name ?? id,
+      version: e.version ?? "",
+      versionCommand: cmd,
+      bin: expandHome(e.bin),
+      cwd: e.cwd ? expandHome(e.cwd) : undefined,
+      requires: e.requires ? expandHome(e.requires) : undefined,
+      health: e.health ?? "/health",
+    });
   }
 
   const profiles: Profile[] = [];
   for (const [id, p] of Object.entries<any>(raw.profiles ?? {})) {
     const where = `profiles.${id}`;
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id))
-      bad(where, "has an id systemd cannot use; keep to letters, digits, . _ -");
+      bad(where, "has an id the supervisor cannot use; keep to letters, digits, . _ -");
     const engine = engines.get(p.engine) ?? bad(where, `names an unknown engine "${p.engine}"`);
     if (!Number.isInteger(p.port)) bad(where, "needs an integer `port`");
     if (!Array.isArray(p.args)) bad(where, "needs `args` as a list");
-    const dir: string = p.dir ?? "";
+    const dir: string = expandHome(p.dir ?? "");
     const files: ModelFile[] = Object.entries<any>(p.files ?? {}).map(([key, name]) => ({
       key,
       name: String(name),

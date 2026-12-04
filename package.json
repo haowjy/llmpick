@@ -8,6 +8,9 @@
   "bin": {
     "llmpick": "src/cli.ts"
   },
+  "scripts": {
+    "compile": "bun build src/cli.ts --compile --minify --target=bun-darwin-arm64 --outfile dist/llmpick-darwin-arm64"
+  },
   "dependencies": {
     "ink": "^8.0.0",
     "ink-spinner": "^5.0.0",

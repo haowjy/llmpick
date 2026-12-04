@@ -24,7 +24,8 @@ jobs:
         run: |
           bun build src/cli.ts --compile --minify --target=bun-linux-x64-baseline --outfile dist/llmpick-linux-x64
           bun build src/cli.ts --compile --minify --target=bun-linux-arm64 --outfile dist/llmpick-linux-arm64
-          cd dist && sha256sum llmpick-linux-* > SHA256SUMS
+          bun build src/cli.ts --compile --minify --target=bun-darwin-arm64 --outfile dist/llmpick-darwin-arm64
+          cd dist && sha256sum llmpick-linux-* llmpick-darwin-arm64 > SHA256SUMS
       - name: Run the executable
         run: |
           dist/llmpick-linux-x64 --version
@@ -39,5 +40,5 @@ jobs:
             echo "$tag is already released; bump the version in package.json to release again."
             exit 0
           fi
-          gh release create "$tag" dist/llmpick-linux-x64 dist/llmpick-linux-arm64 dist/SHA256SUMS \
+          gh release create "$tag" dist/llmpick-linux-x64 dist/llmpick-linux-arm64 dist/llmpick-darwin-arm64 dist/SHA256SUMS \
             --target "$GITHUB_SHA" --title "$tag" --generate-notes

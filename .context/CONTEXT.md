@@ -5,11 +5,14 @@ serving. It is a thin controller: it starts nothing itself and remembers nothing
 
 ## The three ideas
 
-1. **systemd is the daemon.** Serving a profile means starting the systemd user unit
-   `llmpick-<id>.service` with `systemd-run`. systemd supervises the process, keeps it alive
-   after the shell or agent session that started it ends, and sends its output to the journal.
-   llmpick has no state file: "what is serving" is always asked of systemd, so it cannot go
-   stale. The bash version it replaced kept a PID file, which was wrong within hours.
+1. **The OS supervisor is the daemon.** Serving a profile means starting a systemd user unit
+   `llmpick-<id>.service` with `systemd-run` on Linux, or a launchd job `dev.llmpick.<id>` on
+   macOS. The supervisor keeps the process alive after the shell or agent session that started
+   it ends. Logs go to the journal on Linux and to `~/Library/Logs/llmpick` on macOS. llmpick
+   has no state file: "what is serving" is always asked of the supervisor, so it cannot go
+   stale. The bash version it replaced kept a PID file, which was wrong within hours. The
+   launchd plist lives under `~/Library/Application Support/llmpick/units` so it is not loaded
+   at login; bootstrap/kickstart starts it, bootout stops it.
 2. **`~/.config/llmpick/profiles.toml` holds only what cannot be checked.** An engine is a program that serves
    models; a profile is one thing to serve (engine, model files, port, arguments). Ports and
    speeds are written there by hand. So is an engine's version, unless the engine has a
@@ -27,9 +30,10 @@ entry in each harness's own config file (pi's `models.json`, opencode's `opencod
 makes it describe the serving profile. There are two writers, each for one event:
 
 - **The server answered.** `serve` writes the entry as its last step, so a switch rewrites it.
-- **The server ended.** Each unit carries `ExecStopPost=llmpick sync`, which systemd runs
-  however the server ends: a stop, a switch or a crash. The hook names the llmpick that started
-  the unit by its real path, so it is lost if that binary or checkout later moves.
+- **The server ended.** On Linux each unit carries `ExecStopPost=llmpick sync`, which systemd
+  runs however the server ends: a stop, a switch or a crash. On macOS the job is a bash wrapper
+  that traps `EXIT` and runs the same `sync`. The hook names the llmpick that started the unit
+  by its real path, so it is lost if that binary or checkout later moves.
 
 `sync` is the one repair path. `llmpick status`, opening the dashboard and `stopAll` run it,
 and it fixes what neither event could: a hook that was skipped (a power cut) or lost (a moved
@@ -78,8 +82,9 @@ Both front ends follow the same two steps, and both live in `runtime.ts`:
   answers: `blocked` (engine missing, or files missing with nowhere to fetch them), `download`
   (with the `hf` command to run), or `go` (with the ids that must stop first).
 - `serve(config, profile)` does it: takes a fresh snapshot, stops what is serving, checks the
-  port is free, runs `systemd-run`, then polls the unit and the engine's health path until the server
-  answers. It throws with the last log lines if the server exits first.
+  port is free, starts the OS job (`systemd-run` or `launchctl bootstrap`/`kickstart`), then
+  polls the job and the engine's health path until the server answers. It throws with the last
+  log lines if the server exits first.
 
 The command line and the dashboard differ only in how they ask the question that `plan`
 raises. Neither decides anything about starting on its own.
@@ -96,7 +101,7 @@ and `harness` use `template`.
 | File | Owns |
 |---|---|
 | `config.ts` | Finds, reads and validates the profiles file, harness blocks included; fills `{port}`, `{dir}` and `{file}` in arguments; finds a profile from search words. |
-| `runtime.ts` | Everything that looks at or changes the machine: `snapshot` (systemd units, health, GPU, files on disk), `plan`, `serve`, `stopAll`, and the log command. The only file that runs another program or reads the disk for status; harness config files are `harness.ts`'s. |
+| `runtime.ts` | Everything that looks at or changes the machine: `snapshot` (OS jobs, health, GPU, files on disk), `plan`, `serve`, `stopAll`, and the log command. The only file that runs another program or reads the disk for status; harness config files are `harness.ts`'s. |
 | `template.ts` | `{name}` placeholders in config values: `names` lists the ones a template uses, `fill` replaces them. Used for a profile's arguments and a harness's entry; knows nothing about either. |
 | `harness.ts` | Putting an entry into a harness's JSON config file and taking it out: finding the file, filling the template, editing in place. Knows no particular harness, and nothing about systemd. |
 | `ui.ts` | Wording shared by both front ends: a profile's state word, its detail rows, the confirmation question, number formats. It formats a snapshot and looks nothing up itself. |
@@ -107,8 +112,9 @@ A profile's state has one vocabulary (`serving`, `loading`, `available`, `not do
 `engine missing`, `crashed`), produced by `phase()` in `ui.ts` and used unchanged by the text
 output, the dashboard and `--json`.
 
-One poll costs three processes (`systemctl show` for all units at once, two `nvidia-smi`
-queries), one HTTP request per running profile, and a read of each harness config file.
+One poll costs the supervisor query (`systemctl show` on Linux, one `launchctl print` per
+profile on macOS), two `nvidia-smi` queries when that tool exists, one HTTP request per
+running profile, and a read of each harness config file.
 
 ## The dashboard
 
@@ -152,7 +158,10 @@ dashboard leaves the server running and says so on exit.
 ## Distribution
 
 A release is one self-contained executable per processor, built with `bun build --compile`, so
-a user needs neither Bun nor the source. Because the executable has no directory of its own to
+a user needs neither Bun nor the source. Targets are `bun-linux-x64-baseline`,
+`bun-linux-arm64` and `bun-darwin-arm64`. `llmpick init` writes that starter for this machine: Apple Silicon gets Metal llama.cpp
+arguments, Linux gets `-ngl 999`. The recommended first profile is `qwen3-14b-q4`.
+Because the executable has no directory of its own to
 keep files in, the profiles file lives in `~/.config/llmpick/`, and the starter profiles file
 and the agent guide are compiled in (`llmpick init`, `llmpick agents`). Pushing a new `version`
 in `package.json` to `main` makes the workflow tag and publish it; `install.sh` downloads the
@@ -161,7 +170,8 @@ latest release and checks its SHA-256.
 ## Known limits
 
 - If a profile is renamed in `profiles.toml` while it is serving, llmpick no longer sees its
-  unit. `systemctl --user list-units 'llmpick-*'` does.
+  job. `systemctl --user list-units 'llmpick-*'` or `launchctl print gui/$UID | grep llmpick`
+  does.
 - A server started outside llmpick is shown only as a process on the GPU, and as an error when
   a profile wants its port.
 - opencode's entry uses its version 2 config format. An opencode 1.x install is written the

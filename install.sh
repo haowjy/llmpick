@@ -13,14 +13,22 @@ dir="${LLMPICK_INSTALL_DIR:-$HOME/.local/bin}"
 
 fail() { echo "llmpick install: $1" >&2; exit 1; }
 
-[ "$(uname -s)" = "Linux" ] || fail "llmpick runs on Linux with systemd only."
-case "$(uname -m)" in
-  x86_64 | amd64) asset="llmpick-linux-x64" ;;
-  aarch64 | arm64) asset="llmpick-linux-arm64" ;;
-  *) fail "no release for $(uname -m) processors." ;;
+os="$(uname -s)"
+arch="$(uname -m)"
+case "$os-$arch" in
+  Linux-x86_64 | Linux-amd64) asset="llmpick-linux-x64" ;;
+  Linux-aarch64 | Linux-arm64) asset="llmpick-linux-arm64" ;;
+  Darwin-arm64) asset="llmpick-darwin-arm64" ;;
+  *) fail "no release for $os $arch (need Linux x86-64/ARM64 or macOS Apple Silicon)." ;;
 esac
 command -v curl >/dev/null || fail "curl is required."
-command -v sha256sum >/dev/null || fail "sha256sum is required."
+if command -v sha256sum >/dev/null; then
+  checksum() { sha256sum "$@"; }
+elif command -v shasum >/dev/null; then
+  checksum() { shasum -a 256 "$@"; }
+else
+  fail "sha256sum or shasum is required."
+fi
 
 if [ -n "${LLMPICK_VERSION:-}" ]; then
   base="https://github.com/$repo/releases/download/$LLMPICK_VERSION"
@@ -34,7 +42,7 @@ trap 'rm -rf "$tmp"' EXIT
 echo "Downloading $asset..."
 curl -fsSL -o "$tmp/$asset" "$base/$asset" || fail "could not download $base/$asset"
 curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "could not download the checksums."
-(cd "$tmp" && grep " $asset\$" SHA256SUMS | sha256sum -c - >/dev/null) || fail "the download does not match its checksum."
+(cd "$tmp" && grep " $asset\$" SHA256SUMS | checksum -c - >/dev/null) || fail "the download does not match its checksum."
 
 mkdir -p "$dir"
 install -m 755 "$tmp/$asset" "$dir/llmpick"
