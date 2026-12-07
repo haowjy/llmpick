@@ -104,7 +104,7 @@ accepted: with one card there is no way to bring up the new one first.
 
 ## Code
 
-TypeScript run by Bun, in `src/`. Dependencies point one way: `cli` and `tui` use `runtime` and
+TypeScript on Node 26 (managed with pnpm), in `src/`. Dependencies point one way: `cli` and `tui` use `runtime` and
 `ui`; `ui` uses `runtime`; `runtime` uses `harness` and `config`; `harness` uses `config`; `config`
 and `harness` use `template`.
 
@@ -182,8 +182,9 @@ dashboard leaves the server running and says so on exit.
 
 ## Choices and their reasons
 
-- **Bun and TypeScript, not Rust.** The tool is glue around other commands. Bun runs the
-  source directly, so there is no build step.
+- **Node and TypeScript, not Rust.** The tool is glue around other commands. `node --import tsx`
+  runs the source directly during development, and Node's `--build-sea` packages releases as
+  standalone executables.
 - **Ink for the dashboard.** Layout, borders, key handling and handing the terminal to
   `journalctl` or `hf` come from the library. It brings about 50 packages; the alternative was
   roughly 150 lines of hand-written terminal drawing.
@@ -217,15 +218,16 @@ dashboard leaves the server running and says so on exit.
 
 ## Distribution
 
-A release is one self-contained executable per processor, built with `bun build --compile`, so
-a user needs neither Bun nor the source. Targets are `bun-linux-x64-baseline`,
-`bun-linux-arm64` and `bun-darwin-arm64`. `llmpick init` writes the starter for this OS. On Apple
+A release is one self-contained executable per processor, bundled with `esbuild` and packaged with
+Node 26's `--build-sea` (`scripts/build-sea.mjs`), so a user needs neither Node nor the source.
+GitHub Actions builds `llmpick-linux-x64`, `llmpick-linux-arm64`, and `llmpick-darwin-arm64` on
+native runners (`ubuntu-latest`, `ubuntu-24.04-arm`, `macos-15`). `llmpick init` writes the starter for this OS. On Apple
 Silicon it has engines mlx-lm and llama.cpp and the profiles `qwen3-14b-mlx-4bit` (first, the one
 to try) and `qwen3-14b-q4` on Metal; it is `profiles.darwin.toml` swapped into the example file.
 On Linux it is `profiles.example.toml` as it stands: llama.cpp with `-ngl 999` and
 `qwen3-14b-q4`. Neither installs an engine. Because the executable has no directory of its own to
 keep files in, the profiles file lives in `~/.config/llmpick/`, and the starter profiles file
-and the agent guide are compiled in (`llmpick init`, `llmpick agents`). Pushing a new `version`
+and the agent guide are embedded as SEA assets (`llmpick init`, `llmpick agents`). Pushing a new `version`
 in `package.json` to `main` makes the workflow tag and publish it; `install.sh` downloads the
 latest release and checks its SHA-256.
 

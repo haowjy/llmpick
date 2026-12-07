@@ -5,22 +5,27 @@
   "license": "MIT",
   "private": true,
   "type": "module",
-  "bin": {
-    "llmpick": "src/cli.ts"
+  "packageManager": "pnpm@12.26.0",
+  "engines": {
+    "node": ">=26.14.0"
   },
   "scripts": {
-    "compile": "bun build src/cli.ts --compile --minify --target=bun-darwin-arm64 --outfile dist/llmpick-darwin-arm64"
+    "start": "node --import tsx src/cli.ts",
+    "typecheck": "tsc --noEmit",
+    "compile": "node scripts/build-sea.mjs"
   },
   "dependencies": {
     "ink": "^8.0.0",
     "ink-spinner": "^5.0.0",
     "jsonc-parser": "^3.3.1",
-    "react": "^19.3.1"
+    "react": "^19.3.1",
+    "smol-toml": "^1.9.1"
   },
   "devDependencies": {
-    "@types/bun": "^1.4.5",
+    "@types/node": "^26.6.11",
     "@types/react": "^19.3.3",
-    "react-devtools-core": "^8.0.0",
+    "esbuild": "^0.28.2",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }
 }

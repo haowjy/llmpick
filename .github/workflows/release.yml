@@ -12,26 +12,54 @@ permissions:
 
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: llmpick-linux-x64
+          - os: ubuntu-24.04-arm
+            asset: llmpick-linux-arm64
+          - os: macos-15
+            asset: llmpick-darwin-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26.14.0
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - name: Build executable
+        run: pnpm compile dist/${{ matrix.asset }}
+      - name: Run the executable
+        run: |
+          dist/${{ matrix.asset }} --version
+          dist/${{ matrix.asset }} agents >/dev/null
+          dist/${{ matrix.asset }} help profiles >/dev/null
+          XDG_CONFIG_HOME="$RUNNER_TEMP" dist/${{ matrix.asset }} init
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  release:
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: oven-sh/setup-bun@v2
+      - uses: actions/download-artifact@v4
         with:
-          bun-version: 1.4.4
-      - run: bun install --frozen-lockfile
-      - run: bunx tsc
-      - name: Build executables
+          path: dist
+          merge-multiple: true
+      - name: Checksums
         run: |
-          bun build src/cli.ts --compile --minify --target=bun-linux-x64-baseline --outfile dist/llmpick-linux-x64
-          bun build src/cli.ts --compile --minify --target=bun-linux-arm64 --outfile dist/llmpick-linux-arm64
-          bun build src/cli.ts --compile --minify --target=bun-darwin-arm64 --outfile dist/llmpick-darwin-arm64
-          cd dist && sha256sum llmpick-linux-* llmpick-darwin-arm64 > SHA256SUMS
-      - name: Run the executable
-        run: |
-          dist/llmpick-linux-x64 --version
-          XDG_CONFIG_HOME="$RUNNER_TEMP" dist/llmpick-linux-x64 init
+          chmod +x dist/llmpick-*
+          cd dist && sha256sum llmpick-linux-x64 llmpick-linux-arm64 llmpick-darwin-arm64 > SHA256SUMS
       - name: Release a version that has none yet
-        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

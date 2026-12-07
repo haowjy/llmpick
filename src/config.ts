@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { parse as parseToml } from "smol-toml";
 import { fill, names } from "./template";
 
 export type Engine = {
@@ -118,7 +119,7 @@ export function loadConfig(): Config {
   if (!existsSync(path)) throw new UserError(`No profiles file at ${path}. Create one with: llmpick init`);
   let raw: any;
   try {
-    raw = Bun.TOML.parse(readFileSync(path, "utf8"));
+    raw = parseToml(readFileSync(path, "utf8"));
   } catch (e) {
     throw new UserError(`${path} is not valid TOML: ${(e as Error).message}`);
   }

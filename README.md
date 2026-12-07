@@ -64,13 +64,15 @@ You need:
   (`GET /health` unless the engine's `health` setting names another)
 - optional: `nvidia-smi` for GPU readings on Linux, and the Hugging Face `hf` CLI for `llmpick download`
 
-To run from source instead, with [Bun](https://bun.sh) (developed on 1.4):
+To run from source instead, with Node 26 and pnpm:
 
 ```bash
 git clone https://github.com/haowjy/llmpick && cd llmpick
-bun install
-ln -s "$PWD/src/cli.ts" ~/.local/bin/llmpick
+pnpm install
+pnpm start
 ```
+
+Or build a standalone executable for this machine with `pnpm compile` (writes `dist/llmpick-<os>-<arch>`).
 
 ## Run a harness on the local model
 

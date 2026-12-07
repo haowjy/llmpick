@@ -6,9 +6,13 @@
 // state file: a server outlives the shell that started it, and status is
 // correct after a crash or a reboot.
 
-import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { accessSync, constants, existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { homedir, totalmem } from "node:os";
-import { basename, join, relative } from "node:path";
+import { basename, delimiter, join, relative, resolve as resolvePath } from "node:path";
+import { isSea } from "node:sea";
+import { setTimeout as sleep } from "node:timers/promises";
 import { type Config, type Engine, type Harness, type Model, type ModelFile, type Profile, type Served, UserError } from "./config";
 import type { Measure } from "./bench";
 import { connect, connected, variables } from "./harness";
@@ -17,8 +21,22 @@ const READY_TIMEOUT_SECONDS = 900;
 const DARWIN_TERM_SECONDS = 10;
 const DARWIN_STOP_SECONDS = 30;
 const DARWIN_EXIT_SECONDS = 60;
-/** How to run llmpick again: the compiled executable alone, or bun and this source. */
-export const SELF = Bun.main.startsWith("/$bunfs/") ? [process.execPath] : [process.execPath, Bun.main];
+/** How to run llmpick again: the compiled executable alone, or node and this source. */
+export const SELF = isSea() ? [process.execPath] : [process.execPath, ...process.execArgv, resolvePath(process.argv[1])];
+
+function which(name: string): string | null {
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    if (!dir) continue;
+    const full = join(dir, name);
+    try {
+      accessSync(full, constants.X_OK);
+      if (statSync(full).isFile()) return full;
+    } catch {
+      // not executable here
+    }
+  }
+  return null;
+}
 /**
  * One word of a systemd command line, so a path with a space in it arrives whole. The line is
  * given the ":" prefix, which turns off $VARIABLE substitution, and a property set through
@@ -108,10 +126,22 @@ export type Snapshot = {
   problems: string[];
 };
 
-async function run(cmd: string[]): Promise<{ code: number; out: string; err: string }> {
-  const p = Bun.spawn(cmd, { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
-  const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  return { code, out, err };
+function run(cmd: string[], signal?: AbortSignal): Promise<{ code: number; out: string; err: string }> {
+  return new Promise((resolve, reject) => {
+    const p = spawn(cmd[0], cmd.slice(1), { stdio: ["ignore", "pipe", "pipe"], signal });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    p.stdout.on("data", (c: Buffer) => out.push(c));
+    p.stderr.on("data", (c: Buffer) => err.push(c));
+    p.on("error", reject);
+    p.on("close", (code, sig) =>
+      resolve({
+        code: code ?? (sig ? 128 : 1),
+        out: Buffer.concat(out).toString("utf8"),
+        err: Buffer.concat(err).toString("utf8"),
+      }),
+    );
+  });
 }
 
 /**
@@ -124,8 +154,7 @@ export async function askVersions(cfg: Config): Promise<Config> {
     cfg.engines.map(async (e) => {
       if (!e.versionCommand) return;
       try {
-        const p = Bun.spawn(e.versionCommand, { stdin: "ignore", stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(2000) });
-        const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+        const { code, out, err } = await run(e.versionCommand, AbortSignal.timeout(2000));
         // Some engines log before the version; llama.cpp can print the version on stderr.
         const lines = [out, err].flatMap((stream) => stream.split("\n").map((line) => line.trim())).filter(Boolean);
         const names = [e.name, e.id].map((name) => `${name.toLowerCase()} `);
@@ -136,7 +165,7 @@ export async function askVersions(cfg: Config): Promise<Config> {
             return /^(?:version[: ]+)?(?:build\s+\d|v?\d|b\d)/.test(name ? lower.slice(name.length) : lower);
           })
           ?? lines[0];
-        if ((await p.exited) === 0 && said) e.version = said;
+        if (code === 0 && said) e.version = said;
       } catch {
         // the command is not there: the typed version stands
       }
@@ -154,14 +183,20 @@ async function systemctl(...args: string[]): Promise<string> {
 /** Runs a command on the user's terminal. Ctrl-C ends the command, not llmpick. */
 /** Opens a web page or a folder in the desktop's own app (the browser, Finder or the file manager). */
 export function reveal(target: string): void {
-  Bun.spawn([host() === "darwin" ? "open" : "xdg-open", target], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+  const child = spawn(host() === "darwin" ? "open" : "xdg-open", [target], { stdio: "ignore", detached: true });
+  child.on("error", () => {});
+  child.unref();
 }
 
 export async function attach(cmd: string[]): Promise<number> {
   const quiet = () => {};
   process.on("SIGINT", quiet);
   try {
-    return await Bun.spawn(cmd, { stdin: "inherit", stdout: "inherit", stderr: "inherit" }).exited;
+    return await new Promise<number>((resolve, reject) => {
+      const p = spawn(cmd[0], cmd.slice(1), { stdio: "inherit" });
+      p.on("error", reject);
+      p.on("exit", (code, signal) => resolve(code ?? (signal ? 128 : 1)));
+    });
   } finally {
     process.off("SIGINT", quiet);
   }
@@ -193,7 +228,7 @@ async function linuxUnits(ids: string[]): Promise<Map<string, Unit>> {
     const live = state !== "stopped" && state !== "failed";
     const num = (s: string) => (/^\d+$/.test(s) ? Number(s) : null);
     // systemd reports one memory total; the cgroup file separates the process's own memory from cached files.
-    const stat = live ? await Bun.file(`/sys/fs/cgroup${f.ControlGroup}/memory.stat`).text() : "";
+    const stat = live ? await readFile(`/sys/fs/cgroup${f.ControlGroup}/memory.stat`, "utf8") : "";
     const bytes = (key: string) => num(stat.match(new RegExp(`^${key} (\\d+)$`, "m"))?.[1] ?? "");
     found.set(f.Id, {
       state,
@@ -211,7 +246,7 @@ async function linuxUnits(ids: string[]): Promise<Map<string, Unit>> {
 const printJob = (id: string) => run(["launchctl", "print", `${launchDomain()}/${jobLabel(id)}`]);
 
 async function darwinEngine(jobPid: number, p: Profile): Promise<Pick<Unit, "pid" | "ram" | "since"> | null> {
-  const bin = p.engine.bin.includes("/") ? p.engine.bin : Bun.which(p.engine.bin);
+  const bin = p.engine.bin.includes("/") ? p.engine.bin : which(p.engine.bin);
   if (!bin) return null;
   const children = (await run(["pgrep", "-P", String(jobPid)])).out.trim().split(/\s+/).filter(Boolean);
   if (!children.length) return null;
@@ -270,7 +305,7 @@ async function unified(): Promise<Gpu | null> {
 
 async function gpu(): Promise<Gpu | null> {
   if (host() === "darwin") return unified();
-  if (!Bun.which("nvidia-smi")) return null;
+  if (!which("nvidia-smi")) return null;
   const query = (what: string) => run(["nvidia-smi", `--query-${what}`, "--format=csv,noheader,nounits"]);
   const [mem, apps] = await Promise.all([query("gpu=memory.used,memory.total"), query("compute-apps=pid,used_memory,process_name")]);
   if (mem.code !== 0) return null;
@@ -281,7 +316,7 @@ async function gpu(): Promise<Gpu | null> {
 
 function resolveBin(e: Engine): string | null {
   if (e.requires && !existsSync(e.requires)) return null;
-  return e.bin.includes("/") ? (existsSync(e.bin) ? e.bin : null) : Bun.which(e.bin);
+  return e.bin.includes("/") ? (existsSync(e.bin) ? e.bin : null) : which(e.bin);
 }
 
 const MIB = 1024 * 1024;
@@ -396,7 +431,7 @@ export type Plan =
 
 /** Why the `hf` command cannot run here, or null when it can. */
 export const noHf = (m: Model) =>
-  Bun.which("hf") ? null : `hf is not installed (uv tool install huggingface_hub). ${huggingFace(m)}`;
+  which("hf") ? null : `hf is not installed (uv tool install huggingface_hub). ${huggingFace(m)}`;
 
 export function plan(snap: Snapshot, s: ProfileStatus): Plan {
   const p = s.profile;
@@ -439,7 +474,7 @@ async function stopOne(p: Profile): Promise<void> {
       const killed = signalProcess(pid, "SIGKILL");
       throw new UserError(`Could not complete the stop of ${id} within ${DARWIN_STOP_SECONDS}s after bootout${killed ? `; sent SIGKILL to engine pid ${pid}` : ""}.`);
     }
-    await Bun.sleep(100);
+    await sleep(100);
   }
   if (existsSync(plistPath(id))) unlinkSync(plistPath(id));
 }
@@ -624,7 +659,7 @@ export async function serve(cfg: Config, p: Profile, onStage: (stage: string, de
     const tail = await logTail(p.id, 1);
     cancel?.throwIfAborted();
     onStage(`loading ${p.id}`, `${seconds}s  ${tail.slice(0, 200)}`);
-    await Bun.sleep(1000);
+    await sleep(1000);
   }
 }
 

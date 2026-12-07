@@ -1,18 +1,19 @@
-#!/usr/bin/env bun
 // llmpick: choose which local model is served, and see and stop what is.
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { getAsset, isSea } from "node:sea";
 import { parseArgs } from "node:util";
-import guide from "../AGENTS.md" with { type: "text" };
-import profilesGuide from "../docs/profiles.md" with { type: "text" };
-import darwinProfiles from "../profiles.darwin.toml" with { type: "text" };
-import example from "../profiles.example.toml" with { type: "text" };
-import { version } from "../package.json";
+import pkg from "../package.json" with { type: "json" };
 import { REPLY, SIZES, measure, sizeLabel } from "./bench";
 import { type Config, type Profile, UserError, configPath, loadConfig, resolve, search, setProfileField } from "./config";
 import { type ProfileStatus, type Snapshot, askVersions, attach, endpoint, servedContext, freeSpace, huggingFace, live, logCommand, missing, noHf, plan, serve, snapshot, statusOf, stopAll, sync } from "./runtime";
 import { COLUMNS, type Row, ago, bold, detail, dim, engineDetail, engineLabel, modelDetail, harnessLine, memoryLine, mib, pad, phase, rates, red, speed, stopQuestion, visible } from "./ui";
+
+const { version } = pkg;
+const embedded = (rel: string): string =>
+  isSea() ? getAsset(rel, "utf8") : readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 
 const HELP = `llmpick: choose which local model is served, and see and stop what is.
 
@@ -132,13 +133,15 @@ async function main() {
   if (flags.help) return console.log(HELP);
   if (flags.version) return console.log(version);
   const [cmd, ...terms] = positionals;
-  if (cmd === "help") return console.log(terms[0] === "profiles" ? profilesGuide : HELP);
-  if (cmd === "agents") return console.log(guide);
+  if (cmd === "help") return console.log(terms[0] === "profiles" ? embedded("docs/profiles.md") : HELP);
+  if (cmd === "agents") return console.log(embedded("AGENTS.md"));
   if (cmd === "init") {
     const path = configPath();
     if (existsSync(path)) throw new UserError(`${path} already exists; edit it instead.`);
     mkdirSync(dirname(path), { recursive: true });
     const apple = process.platform === "darwin";
+    const example = embedded("profiles.example.toml");
+    const darwinProfiles = embedded("profiles.darwin.toml");
     const body = apple
       ? example.replace(/\[engines\.llamacpp\][\s\S]*?(?=\n# HARNESSES)/, `${darwinProfiles.trim()}\n\n`)
       : example;
@@ -152,7 +155,16 @@ async function main() {
   }
   const cfg = await askVersions(loadConfig());
   // Asks only a person: a script or agent that runs a command means it.
-  const confirm = (question: string) => flags.yes || !tty || /^y(es)?$/i.test((prompt(`${question} [y/N]`) ?? "").trim());
+  async function confirm(question: string): Promise<boolean> {
+    if (flags.yes || !tty) return true;
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const answer = await rl.question(`${question} [y/N] `);
+      return /^y(es)?$/i.test(answer.trim());
+    } finally {
+      rl.close();
+    }
+  }
 
   async function start(p: Profile, sure: boolean) {
     const snap = await snapshot(cfg);
@@ -160,7 +172,7 @@ async function main() {
     if (todo.kind === "blocked") throw new UserError(`Cannot start ${p.id}: ${todo.why}`);
     if (todo.kind === "download") throw new UserError(`${p.id} is not downloaded. Run: llmpick download ${p.id}   (${huggingFace(p.model)})`);
     const question = stopQuestion(p.id, todo.stops);
-    if (question && !sure && !confirm(question)) return;
+    if (question && !sure && !(await confirm(question))) return;
     let shown = "";
     const problems = await serve(cfg, p, (stage) => {
       if (stage !== shown) console.log(dim(stage));
@@ -229,7 +241,7 @@ async function main() {
       const cannot = noHf(m);
       if (cannot) throw new UserError(cannot);
       console.log(`${huggingFace(m)}\n${dim("$")} ${command.join(" ")}\n${dim(`${await freeSpace(m.dir)} free in ${m.dir}`)}`);
-      if (confirm("Download now?")) process.exitCode = await attach(command);
+      if (await confirm("Download now?")) process.exitCode = await attach(command);
       return;
     }
     case "bench": {
@@ -237,7 +249,7 @@ async function main() {
       const p = terms.length ? resolve(cfg, terms) : live(snap)[0]?.profile;
       if (!p) throw new UserError("Nothing is serving. Name the profile to measure: llmpick bench <profile>");
       if (!statusOf(snap, p).healthy) {
-        if (!confirm(`${p.id} is not serving. Start it to measure it?`)) return;
+        if (!(await confirm(`${p.id} is not serving. Start it to measure it?`))) return;
         await start(p, false);
         if (!statusOf(await snapshot(cfg), p).healthy) return;
       }
@@ -265,7 +277,7 @@ async function main() {
       const value = gens.map((r) => String(Math.round(r))).join(" / ");
       console.log(dim(`Generation tok/s at ${sizes.slice(0, gens.length).map(sizeLabel).join(" / ")} prompt tokens. ${p.id} is still serving; llmpick stop stops it.`));
       if (p.local === value) return;
-      if (confirm(`Save local = "${value}" to ${p.id} in ${configPath()}?`)) {
+      if (await confirm(`Save local = "${value}" to ${p.id} in ${configPath()}?`)) {
         setProfileField(p.id, "local", value);
         console.log(`Saved. It shows as ${p.id}'s measured speed.`);
       }

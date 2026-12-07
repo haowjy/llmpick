@@ -8,7 +8,7 @@ Open an issue at <https://github.com/haowjy/llmpick/issues> with:
 - the output of `llmpick status --json`;
 - for a server that would not start or crashed, `llmpick logs <profile> -n 50`;
 - the profile and its engine from your `profiles.toml` (remove anything private);
-- `bun --version`, and on Linux `systemctl --version | head -1` and your distribution; on
+- `llmpick --version` (and `node --version` if running from source), and on Linux `systemctl --version | head -1` and your distribution; on
   macOS `sw_vers`.
 
 One problem per issue. Before opening one, check that the engine starts when you run the
@@ -34,9 +34,10 @@ rests on and what each file owns. The rules a change has to keep:
 To check a change:
 
 ```bash
-bun install
-bunx tsc                                   # must print no errors
-LLMPICK_CONFIG=/tmp/test.toml src/cli.ts   # run against a profiles file of your own
+pnpm install
+pnpm typecheck                                 # must print no errors
+LLMPICK_CONFIG=/tmp/test.toml pnpm start       # run against a profiles file of your own
+pnpm compile                                   # build the standalone SEA binary in dist/
 ```
 
 There are no automated tests yet, so run what you changed. `LLMPICK_CONFIG` points llmpick at
