@@ -127,7 +127,10 @@ One poll costs the supervisor query (`systemctl show` on Linux, one `launchctl p
 profile on macOS), two `nvidia-smi` queries when that tool exists (one `vm_stat` on macOS), one HTTP request per
 running profile, a read of each harness config file, and a walk of each profile's `cache`
 folder for its size. The walk does not follow links, so its cost is the number of entries in
-the folder itself: a handful of files for an engine's prompt cache.
+the folder itself: a handful of files for an engine's prompt cache. A folder `clear-cache` would
+refuse (one that holds the home folder, the profiles file, an engine or a model) is not walked,
+and the walk gives up past 10,000 entries, so a cache set one folder too high costs little and
+shows as refused instead of a size.
 
 ## The dashboard
 

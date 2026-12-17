@@ -216,8 +216,11 @@ export function detail(s: ProfileStatus, snap: Snapshot): Rows {
   if (missing(s).length && p.model.repo) add("download", `llmpick download ${p.id}`, { download: p.id });
   add("context", p.context);
   if (p.cache) {
-    const size = s.cache ? cacheSize(s.cache) : dim("empty");
-    add("cache", `${size}  ${dim(shortPath(p.cache))}`, s.cache || isLive(s) ? { clearCache: p.id } : undefined);
+    if (s.cacheRefused) add("cache", `${red("not measured")}  ${dim(shortPath(p.cache))}  ${dim(s.cacheRefused)}`);
+    else {
+      const size = s.cache ? cacheSize(s.cache) : dim("empty");
+      add("cache", `${size}  ${dim(shortPath(p.cache))}`, s.cache || isLive(s) ? { clearCache: p.id } : undefined);
+    }
   }
   add("published", p.published && `${p.published} ${dim("tok/s")}`);
   add("measured", p.local ? `${p.local} ${dim("tok/s here")}` : dim(`not yet: llmpick bench ${p.id}`));

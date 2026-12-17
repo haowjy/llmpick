@@ -54,7 +54,7 @@ const toJson = (s: ProfileStatus) => ({
   since: s.unit.since,
   vram_mib: s.vram,
   harnesses: s.harnesses.map((h) => ({ name: h.name, model: h.model })),
-  ...(s.profile.cache ? { cache: { path: s.profile.cache, bytes: s.cache ?? 0 } } : {}),
+  ...(s.profile.cache ? { cache: { path: s.profile.cache, bytes: s.cache ?? 0, ...(s.cacheRefused ? { refused: s.cacheRefused } : {}) } } : {}),
 });
 
 /** A harness config llmpick could not update is worth saying, and no reason to fail the command. */
@@ -239,6 +239,7 @@ async function main() {
       const dir = safeCacheDir(cfg, p);
       const snap = await snapshot(cfg);
       const s = statusOf(snap, p);
+      if (s.cacheRefused) throw new UserError(s.cacheRefused);
       if (!s.cache && !isLive(s)) return console.log(`Cache for ${p.id} is already empty (${shortPath(dir)}).`);
       if (!confirm(clearCacheQuestion(s))) return;
       let shown = "";

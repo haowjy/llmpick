@@ -66,7 +66,8 @@ export type ProfileStatus = {
   vram: number | null; // MiB held by the unit's main process
   harnesses: Harness[]; // harnesses whose entry points at this profile now
   last: Measure | null; // the last request's speed, from the engine's log; llama.cpp writes it, others don't
-  cache: number | null; // bytes on disk in profile.cache; null when the profile has no cache folder
+  cache: number | null; // bytes on disk in profile.cache; null when the profile has no cache folder or it is refused
+  cacheRefused: string | null; // why profile.cache is neither measured nor cleared (it holds something to keep); null when fine
 };
 
 /**
@@ -310,21 +311,26 @@ function onDisk(m: Model): (ModelFile & { size: number | null })[] {
  * followed (Bun's recursive readdir follows them), so the size is what clearing would free, and
  * a link to a large tree or back up the folder costs nothing on each poll.
  */
-function dirBytes(dir: string): number {
+function dirBytes(dir: string, budget = { left: CACHE_MAX_ENTRIES }): number {
   let entries;
   try {
     entries = readdirSync(dir, { withFileTypes: true });
   } catch {
     return 0; // missing, not a folder, or unreadable: nothing llmpick can count or clear
   }
+  budget.left -= entries.length;
+  if (budget.left < 0) throw new UserError(`it holds over ${CACHE_MAX_ENTRIES.toLocaleString("en-US")} files, more than a prompt cache; is it set one folder too high?`);
   let total = 0;
   for (const e of entries) {
     const path = join(dir, e.name);
-    if (e.isDirectory()) total += dirBytes(path);
+    if (e.isDirectory()) total += dirBytes(path, budget);
     else if (e.isFile()) total += lstatSync(path, { throwIfNoEntry: false })?.size ?? 0;
   }
   return total;
 }
+
+/** An engine's prompt cache holds tens of files; a folder with more is someone else's, and walking it on every poll would be slow. */
+const CACHE_MAX_ENTRIES = 10_000;
 
 /** Metal lets the GPU wire about 75% of unified memory by default; llama.cpp maps the model file, so its size counts against that. */
 function memory(g: Gpu | null): Memory {
@@ -360,7 +366,7 @@ export async function snapshot(cfg: Config): Promise<Snapshot> {
         vram: g?.apps.find((a) => a.pid === unit.pid)?.used ?? null, // unified memory has no per-program figure; `unit.ram` is it
         harnesses: unit.state === "running" ? connected(cfg.harnesses, endpoint(profile)) : [],
         last: unit.state === "running" ? lastRequest(await logTail(profile.id, 400)) : null,
-        cache: profile.cache ? dirBytes(profile.cache) : null,
+        ...cacheStatus(cfg, profile),
       };
     }),
   );
@@ -686,6 +692,23 @@ export function safeCacheDir(cfg: Config, p: Profile): string {
   return p.cache;
 }
 
+/** A cache folder is measured only once it passes the same check as clearing: a folder set too high (/, ~/.cache) would make every poll walk it. */
+function cacheStatus(cfg: Config, p: Profile): { cache: number | null; cacheRefused: string | null } {
+  if (!p.cache) return { cache: null, cacheRefused: null };
+  try {
+    const dir = safeCacheDir(cfg, p);
+    try {
+      return { cache: dirBytes(dir), cacheRefused: null };
+    } catch (e) {
+      if (e instanceof UserError) throw new UserError(`Refusing to clear cache folder ${p.cache} of ${p.id}: ${e.message}`);
+      throw e;
+    }
+  } catch (e) {
+    if (!(e instanceof UserError)) throw e;
+    return { cache: null, cacheRefused: e.message };
+  }
+}
+
 function emptyDir(dir: string): void {
   if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
   for (const entry of readdirSync(dir)) rmSync(join(dir, entry), { recursive: true, force: true });
@@ -706,7 +729,9 @@ export async function clearCache(
   const dir = safeCacheDir(cfg, p);
   const snap = await snapshot(cfg);
   cancel?.throwIfAborted();
-  const wasLive = isLive(statusOf(snap, p));
+  const status = statusOf(snap, p);
+  if (status.cacheRefused) throw new UserError(status.cacheRefused); // before stopping anything
+  const wasLive = isLive(status);
   if (wasLive) {
     onStage(`stopping ${p.id}`, "");
     await stopOne(p); // a cancel here still clears: it only gives up the restart

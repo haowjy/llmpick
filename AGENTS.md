@@ -81,7 +81,9 @@ port.
 - `harnesses` lists the harnesses whose entry points at this profile now, and the model name to
   use in each.
 - `cache` is `{ "path": "…", "bytes": 1234 }` when the profile sets a `cache` folder on disk, and
-  omitted otherwise (`bytes` is `0` when the folder is empty or missing).
+  omitted otherwise (`bytes` is `0` when the folder is empty or missing). It also carries
+  `refused`, a sentence, when the folder is too broad to be a prompt cache; `clear-cache` then
+  fails with the same sentence.
 - `problems` lists harness configs llmpick could not update, one sentence each. It is empty
   when all is well.
 - `since` is when the server started, in Unix seconds. `gpu` figures are MiB; `gpu` is the memory models
