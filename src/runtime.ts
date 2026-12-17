@@ -6,10 +6,10 @@
 // state file: a server outlives the shell that started it, and status is
 // correct after a crash or a reboot.
 
-import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
-import { basename, join, relative } from "node:path";
-import { type Config, type Engine, type Harness, type Model, type ModelFile, type Profile, type Served, UserError } from "./config";
+import { basename, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
+import { type Config, type Engine, type Harness, type Model, type ModelFile, type Profile, type Served, UserError, configPath } from "./config";
 import type { Measure } from "./bench";
 import { connect, connected, variables } from "./harness";
 
@@ -66,6 +66,8 @@ export type ProfileStatus = {
   vram: number | null; // MiB held by the unit's main process
   harnesses: Harness[]; // harnesses whose entry points at this profile now
   last: Measure | null; // the last request's speed, from the engine's log; llama.cpp writes it, others don't
+  cache: number | null; // bytes on disk in profile.cache; null when the profile has no cache folder or it is refused
+  cacheRefused: string | null; // why profile.cache is neither measured nor cleared (it holds something to keep); null when fine
 };
 
 /**
@@ -304,6 +306,32 @@ function onDisk(m: Model): (ModelFile & { size: number | null })[] {
   return [{ key: "files", name: `${basename(m.dir)}/`, path: m.dir, size: weights.length && !unfinished ? size : null }];
 }
 
+/**
+ * Total bytes of regular files inside `dir`; 0 when the folder is missing. Links are not
+ * followed (Bun's recursive readdir follows them), so the size is what clearing would free, and
+ * a link to a large tree or back up the folder costs nothing on each poll.
+ */
+function dirBytes(dir: string, budget = { left: CACHE_MAX_ENTRIES }): number {
+  let entries;
+  try {
+    entries = readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return 0; // missing, not a folder, or unreadable: nothing llmpick can count or clear
+  }
+  budget.left -= entries.length;
+  if (budget.left < 0) throw new UserError(`it holds over ${CACHE_MAX_ENTRIES.toLocaleString("en-US")} files, more than a prompt cache; is it set one folder too high?`);
+  let total = 0;
+  for (const e of entries) {
+    const path = join(dir, e.name);
+    if (e.isDirectory()) total += dirBytes(path, budget);
+    else if (e.isFile()) total += lstatSync(path, { throwIfNoEntry: false })?.size ?? 0;
+  }
+  return total;
+}
+
+/** An engine's prompt cache holds tens of files; a folder with more is someone else's, and walking it on every poll would be slow. */
+const CACHE_MAX_ENTRIES = 10_000;
+
 /** Metal lets the GPU wire about 75% of unified memory by default; llama.cpp maps the model file, so its size counts against that. */
 function memory(g: Gpu | null): Memory {
   if (g?.kind === "unified") return { total: totalmem(), gpu: Math.round(totalmem() * 0.75) };
@@ -338,6 +366,7 @@ export async function snapshot(cfg: Config): Promise<Snapshot> {
         vram: g?.apps.find((a) => a.pid === unit.pid)?.used ?? null, // unified memory has no per-program figure; `unit.ram` is it
         harnesses: unit.state === "running" ? connected(cfg.harnesses, endpoint(profile)) : [],
         last: unit.state === "running" ? lastRequest(await logTail(profile.id, 400)) : null,
+        ...cacheStatus(cfg, profile),
       };
     }),
   );
@@ -634,4 +663,84 @@ export async function freeSpace(dir: string): Promise<string> {
   const line = (await run(["df", "-Pk", d])).out.trim().split("\n").pop()!;
   const kb = Number(line.split(/\s+/)[3]);
   return Number.isFinite(kb) ? `${((kb * 1024) / 1e9).toFixed(1)} GB` : line;
+}
+
+/**
+ * The profile's cache folder, once it is safe to empty: a folder that holds nothing llmpick
+ * knows to keep. A cache set one folder too high (~/.cache, the models folder, a bin folder)
+ * would take what lives beside it, so it may not hold the home folder, the profiles file, or any
+ * engine's program or model's files, whichever profile uses them.
+ */
+export function safeCacheDir(cfg: Config, p: Profile): string {
+  if (!p.cache) throw new UserError(`${p.id} has no cache folder. Set \`cache\` on [profiles.${p.id}] in ${configPath()}.`);
+  const st = statSync(p.cache, { throwIfNoEntry: false });
+  if (!st) return p.cache; // nothing there to delete
+  if (!st.isDirectory()) throw new UserError(`Cache path ${p.cache} on ${p.id} is not a folder.`);
+  const real = realpathSync(p.cache);
+  const kept = [
+    homedir(),
+    configPath(),
+    ...cfg.engines.flatMap((e) => [resolveBin(e), e.requires, e.cwd]),
+    ...cfg.models.flatMap((m) => [m.dir, ...m.files.map((f) => f.path)]),
+  ].filter((x): x is string => !!x);
+  for (const path of kept) {
+    const abs = existsSync(path) ? realpathSync(path) : resolvePath(path);
+    const rel = relative(real, abs);
+    if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)))
+      throw new UserError(`Refusing to clear cache folder ${p.cache} of ${p.id}: it holds ${abs}.`);
+  }
+  return p.cache;
+}
+
+/** A cache folder is measured only once it passes the same check as clearing: a folder set too high (/, ~/.cache) would make every poll walk it. */
+function cacheStatus(cfg: Config, p: Profile): { cache: number | null; cacheRefused: string | null } {
+  if (!p.cache) return { cache: null, cacheRefused: null };
+  try {
+    const dir = safeCacheDir(cfg, p);
+    try {
+      return { cache: dirBytes(dir), cacheRefused: null };
+    } catch (e) {
+      if (e instanceof UserError) throw new UserError(`Refusing to clear cache folder ${p.cache} of ${p.id}: ${e.message}`);
+      throw e;
+    }
+  } catch (e) {
+    if (!(e instanceof UserError)) throw e;
+    return { cache: null, cacheRefused: e.message };
+  }
+}
+
+function emptyDir(dir: string): void {
+  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  for (const entry of readdirSync(dir)) rmSync(join(dir, entry), { recursive: true, force: true });
+}
+
+export type ClearResult = { path: string; freed: number; problems: string[] };
+
+/**
+ * Empties a profile's prompt cache folder. If the profile is live, stops it first (the engine
+ * may write its cache out as it ends), empties the folder, and starts it again through `serve`.
+ */
+export async function clearCache(
+  cfg: Config,
+  p: Profile,
+  onStage: (stage: string, detail: string) => void,
+  cancel?: AbortSignal,
+): Promise<ClearResult> {
+  const dir = safeCacheDir(cfg, p);
+  const snap = await snapshot(cfg);
+  cancel?.throwIfAborted();
+  const status = statusOf(snap, p);
+  if (status.cacheRefused) throw new UserError(status.cacheRefused); // before stopping anything
+  const wasLive = isLive(status);
+  if (wasLive) {
+    onStage(`stopping ${p.id}`, "");
+    await stopOne(p); // a cancel here still clears: it only gives up the restart
+  }
+  // Measure after stopping so bytes flushed to disk on SIGTERM are counted too.
+  const freed = dirBytes(dir);
+  emptyDir(dir);
+  if (!wasLive) return { path: dir, freed, problems: [] };
+  cancel?.throwIfAborted();
+  const problems = await serve(cfg, p, onStage, cancel);
+  return { path: dir, freed, problems };
 }

@@ -11,8 +11,8 @@ import example from "../profiles.example.toml" with { type: "text" };
 import { version } from "../package.json";
 import { REPLY, SIZES, measure, sizeLabel } from "./bench";
 import { type Config, type Profile, UserError, configPath, loadConfig, resolve, search, setProfileField } from "./config";
-import { type ProfileStatus, type Snapshot, askVersions, attach, endpoint, servedContext, freeSpace, huggingFace, live, logCommand, missing, noHf, plan, serve, snapshot, statusOf, stopAll, sync } from "./runtime";
-import { COLUMNS, type Row, ago, bold, detail, dim, engineDetail, engineLabel, modelDetail, harnessLine, memoryLine, mib, pad, phase, rates, red, speed, stopQuestion, visible } from "./ui";
+import { type ProfileStatus, type Snapshot, askVersions, attach, clearCache, endpoint, servedContext, freeSpace, huggingFace, isLive, live, logCommand, missing, noHf, plan, safeCacheDir, serve, snapshot, statusOf, stopAll, sync } from "./runtime";
+import { COLUMNS, type Row, ago, bold, cacheSize, clearCacheQuestion, detail, dim, engineDetail, engineLabel, modelDetail, harnessLine, memoryLine, mib, pad, phase, rates, red, shortPath, speed, stopQuestion, visible } from "./ui";
 
 const HELP = `llmpick: choose which local model is served, and see and stop what is.
 
@@ -27,6 +27,7 @@ const HELP = `llmpick: choose which local model is served, and see and stop what
                               an engine (program, version, models); --model/--engine when
                               a profile has the same id
   llmpick download <profile>  fetch the profile's missing model files
+  llmpick clear-cache <profile>  delete the profile's prompt cache on disk (restarts if serving)
   llmpick bench [profile]     measure its speed here (starting it if needed) and offer to
                               save it as the profile's measured speed
   llmpick init                write a starter profiles file to edit
@@ -35,7 +36,7 @@ const HELP = `llmpick: choose which local model is served, and see and stop what
   llmpick sync                point harnesses at what is serving (llmpick does this itself)
 
   <profile> is an id, or words that match exactly one profile (llmpick start ink 5.4).
-  -y, --yes   do not ask before stopping or downloading
+  -y, --yes   do not ask before stopping, downloading or clearing cache
   --json      machine-readable output for status and ls
   --version   print the version
 
@@ -53,6 +54,7 @@ const toJson = (s: ProfileStatus) => ({
   since: s.unit.since,
   vram_mib: s.vram,
   harnesses: s.harnesses.map((h) => ({ name: h.name, model: h.model })),
+  ...(s.profile.cache ? { cache: { path: s.profile.cache, bytes: s.cache ?? 0, ...(s.cacheRefused ? { refused: s.cacheRefused } : {}) } } : {}),
 });
 
 /** A harness config llmpick could not update is worth saying, and no reason to fail the command. */
@@ -231,6 +233,26 @@ async function main() {
       console.log(`${huggingFace(m)}\n${dim("$")} ${command.join(" ")}\n${dim(`${await freeSpace(m.dir)} free in ${m.dir}`)}`);
       if (confirm("Download now?")) process.exitCode = await attach(command);
       return;
+    }
+    case "clear-cache": {
+      const p = resolve(cfg, terms);
+      const dir = safeCacheDir(cfg, p);
+      const snap = await snapshot(cfg);
+      const s = statusOf(snap, p);
+      if (s.cacheRefused) throw new UserError(s.cacheRefused);
+      if (!s.cache && !isLive(s)) return console.log(`Cache for ${p.id} is already empty (${shortPath(dir)}).`);
+      if (!confirm(clearCacheQuestion(s))) return;
+      let shown = "";
+      const res = await clearCache(cfg, p, (stage) => {
+        if (stage !== shown) console.log(dim(stage));
+        shown = stage;
+      });
+      console.log(
+        res.freed
+          ? `Cleared ${cacheSize(res.freed)} from ${shortPath(res.path)}.`
+          : `Cleared cache for ${p.id} (${shortPath(res.path)} was empty).`,
+      );
+      return warn(res.problems);
     }
     case "bench": {
       const snap = await snapshot(cfg);

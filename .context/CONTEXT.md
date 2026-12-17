@@ -110,9 +110,9 @@ and `harness` use `template`.
 
 | File | Owns |
 |---|---|
-| `config.ts` | Finds, reads and validates the profiles file, and sets one profile field in it for `bench`: engines, models, the profiles that pair them, and harness blocks; reads a profile written before `[models]` as carrying its own model; fills `{port}`, `{dir}` and `{file}` in arguments; finds profiles from search words (profile, engine and model ids, repo, file names). |
+| `config.ts` | Finds, reads and validates the profiles file, and sets one profile field in it for `bench`: engines, models, the profiles that pair them, and harness blocks; reads a profile written before `[models]` as carrying its own model; fills `{port}`, `{dir}`, `{cache}` and `{file}` in arguments; finds profiles from search words (profile, engine and model ids, repo, file names). |
 | `bench.ts` | Times one streamed chat request against a serving profile: prompt-reading and generation tok/s, from the engine's own `timings` when it sends them (llama.cpp), else the clock. Random words, so a prompt cache can't flatter a later request. |
-| `runtime.ts` | Everything that looks at or changes the machine: `snapshot` (OS jobs, health, GPU, memory, files on disk and whether they fit), `plan`, `serve`, `stopAll`, and the log command. The only file that runs another program or reads the disk for status; harness config files are `harness.ts`'s. |
+| `runtime.ts` | Everything that looks at or changes the machine: `snapshot` (OS jobs, health, GPU, memory, files on disk, prompt cache size and whether models fit), `plan`, `serve`, `stopAll`, `clearCache`, and the log command. The only file that runs another program or reads the disk for status; harness config files are `harness.ts`'s. |
 | `template.ts` | `{name}` placeholders in config values: `names` lists the ones a template uses, `fill` replaces them. Used for a profile's arguments and a harness's entry; knows nothing about either. |
 | `harness.ts` | Putting an entry into a harness's JSON config file and taking it out: finding the file, filling the template, editing in place. Knows no particular harness, and nothing about systemd. |
 | `ui.ts` | Wording shared by both front ends: a profile's state word, its detail rows, the confirmation question, number formats. It formats a snapshot and looks nothing up itself. |
@@ -125,7 +125,12 @@ output, the dashboard and `--json`.
 
 One poll costs the supervisor query (`systemctl show` on Linux, one `launchctl print` per
 profile on macOS), two `nvidia-smi` queries when that tool exists (one `vm_stat` on macOS), one HTTP request per
-running profile, and a read of each harness config file.
+running profile, a read of each harness config file, and a walk of each profile's `cache`
+folder for its size. The walk does not follow links, so its cost is the number of entries in
+the folder itself: a handful of files for an engine's prompt cache. A folder `clear-cache` would
+refuse (one that holds the home folder, the profiles file, an engine or a model) is not walked,
+and the walk gives up past 10,000 entries, so a cache set one folder too high costs little and
+shows as refused instead of a size.
 
 ## The dashboard
 
@@ -159,7 +164,8 @@ it, serve something else, and occasionally look into one profile.
   line each, context, speeds, command). `llmpick show` prints the same three. In the dashboard
   `↑↓` move a cursor over the rows (the view moves only to keep it in sight), and `enter` follows
   a row that leads somewhere: a pairing or a model or engine line opens those details (`esc` steps
-  back through them), the Hugging Face page or the folder opens outside, `download` fetches.
+  back through them), the Hugging Face page or the folder opens outside, `download` fetches, and
+  `cache` clears the profile's prompt cache.
   The rows carry where they lead (`Go` in `ui.ts`), so the command line prints the same rows
   and ignores it. They take the list's place.
 - **The keys mean one thing everywhere:** `space` (or `i`) shows more about what the cursor is

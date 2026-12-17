@@ -22,6 +22,7 @@ the repository, <https://github.com/haowjy/llmpick>: `.context/CONTEXT.md` and
 | stop serving | `llmpick stop` |
 | read the server's output | `llmpick logs [profile] -n 100` |
 | fetch a profile's missing files | `llmpick download <profile> -y` |
+| clear a profile's prompt cache on disk | `llmpick clear-cache <profile> -y` (stops, clears and restarts if serving) |
 | measure a profile's speed on this machine and save it as `local` | `llmpick bench <profile> -y` (starts it if needed; takes minutes) |
 
 `<profile>` is an id from `ls`, or words that match exactly one profile.
@@ -79,6 +80,10 @@ port.
 - `endpoint` is an OpenAI-compatible base URL. Use it only when `state` is `serving`.
 - `harnesses` lists the harnesses whose entry points at this profile now, and the model name to
   use in each.
+- `cache` is `{ "path": "…", "bytes": 1234 }` when the profile sets a `cache` folder on disk, and
+  omitted otherwise (`bytes` is `0` when the folder is empty or missing). It also carries
+  `refused`, a sentence, when the folder is too broad to be a prompt cache; `clear-cache` then
+  fails with the same sentence.
 - `problems` lists harness configs llmpick could not update, one sentence each. It is empty
   when all is well.
 - `since` is when the server started, in Unix seconds. `gpu` figures are MiB; `gpu` is the memory models
@@ -120,7 +125,8 @@ creates a starter file).
 - Define engines and models once; pair their ids in profiles with `engine` and `model`.
   Keep `dir`, `repo` and `files` on the named model, not the profile.
 - Use one string per argument in `args`. Pass `{port}` for the listening port, `{dir}` for
-  a whole model folder, and a key from `files` (e.g. `{weights}`) for a named file.
+  a whole model folder, `{cache}` for a profile's `cache` folder, and a key from `files`
+  (e.g. `{weights}`) for a named file.
 - List all parts of a split GGUF. For a whole MLX folder leave out `files`; don't reuse a
   GGUF model id for MLX weights.
 - For harnesses, use the starter blocks as a pattern. llmpick owns the entry named by

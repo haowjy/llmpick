@@ -50,7 +50,7 @@ is named after that id.
 | `requires` | No; no extra path checked | Path that must exist for llmpick to count the engine as installed. Useful when `bin` is a generic executable like Python. |
 | `health` | No; `"/health"` | HTTP path on the profile's port that returns a successful response when the server is ready. Start it with `/`. |
 
-In `bin`, `cwd`, `requires` and a model's `dir`, llmpick expands a leading `~/` to your
+In `bin`, `cwd`, `requires`, a model's `dir` and a profile's `cache`, llmpick expands a leading `~/` to your
 home directory. Use an absolute path or `~/` for folders and executable paths so they don't
 depend on the directory you ran llmpick from.
 
@@ -84,6 +84,7 @@ and doesn't serve anything. `llmpick start` never downloads files for you.
 | `note` | No; empty string | Text shown in the profile's details. |
 | `published` | No; no figure | Published generation speed, as a string. |
 | `local` | No; no figure | Generation speed measured on this machine, as a string. `llmpick bench <profile>` measures it and offers to write it. |
+| `cache` | No; no cache folder | Folder where the engine keeps its prompt cache on disk (e.g. `"~/.cache/llmpick/prompt-cache/<profile>"`). `llmpick show` reports its size and `llmpick clear-cache` empties it. Start it with `/` or `~/`. Give it a folder of its own: `clear-cache` deletes everything in it, and refuses a folder that holds your home folder, the profiles file, or any engine's program or model's files, or that holds over 10,000 files. `show` reports such a folder as not measured. |
 
 Write speeds as generation tokens per second at **3K / 32K / 100K prompt tokens**, in that
 order. For example, `local = "38 / 30"` records 38 tok/s at 3K and 30 tok/s at 32K, with
@@ -94,11 +95,12 @@ In `args`, llmpick replaces:
 
 - `{port}` with the profile's port.
 - `{dir}` with the model's folder.
+- `{cache}` with the profile's `cache` folder (requires `cache` to be set on the profile).
 - `{<file name>}` with the path for a **key** from `files`. For
   `files = { weights = "model.gguf" }`, write `"{weights}"`, not `"{model.gguf}"`.
 
-Use letters, digits, underscores or hyphens in placeholder names. Don't use `port` or `dir`
-as file keys: the file path would replace the built-in value. Write
+Use letters, digits, underscores or hyphens in placeholder names. Don't use `port`, `dir` or
+`cache` as file keys: the file path would replace the built-in value. Write
 `["-m", "{weights}", "--port", "{port}"]`, not a shell command in one string. A path
 containing spaces still goes in one item; don't add shell quotes inside the string.
 
@@ -255,4 +257,6 @@ llmpick prints the file path and, for field errors, the table where it found the
 | `` needs an integer `port` `` or `` needs `args` as a list `` | Write `port = 18080` without quotes, and `args = ["--port", "{port}"]` as a list. |
 | `names model "…" and also has …; those belong on the model` | Move `dir`, `repo` and `files` off the profile when using `model`. |
 | `` shares its id with model "…"; use `model = "…"` to pair with that model `` | Refer to the named model explicitly instead of leaving `model` out. |
-| `uses {…} in args, which is not port, dir or a file name` | Use a key from the model's `files` table, or `{port}` or `{dir}`. |
+| `` needs `cache` as a folder path that starts with / or ~/ `` | Write the folder as an absolute path or one under `~/`. |
+| `` uses {cache} in args, which needs `cache` on the profile `` | Set `cache = "~/.cache/llmpick/prompt-cache/<profile>"` on the profile before using `{cache}` in `args`. |
+| `uses {…} in args, which is not port, dir, cache or a file name` | Use a key from the model's `files` table, or `{port}`, `{dir}` or `{cache}`. |

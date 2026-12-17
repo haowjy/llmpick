@@ -3,7 +3,7 @@
 #
 # Engines: bin, name, version, version_command, cwd, requires, health
 # Models: dir, repo, files
-# Profiles: engine, model, port, args, context, note, published, local
+# Profiles: engine, model, port, args, context, note, published, local, cache
 # Harnesses: see the comments above their blocks below.
 
 [engines.llamacpp]
