@@ -84,7 +84,7 @@ and doesn't serve anything. `llmpick start` never downloads files for you.
 | `note` | No; empty string | Text shown in the profile's details. |
 | `published` | No; no figure | Published generation speed, as a string. |
 | `local` | No; no figure | Generation speed measured on this machine, as a string. `llmpick bench <profile>` measures it and offers to write it. |
-| `cache` | No; no cache folder | Folder where the engine keeps its prompt cache on disk (e.g. `"~/.cache/llmpick/prompt-cache/<profile>"`). `llmpick show` reports its size and `llmpick clear-cache` empties it. |
+| `cache` | No; no cache folder | Folder where the engine keeps its prompt cache on disk (e.g. `"~/.cache/llmpick/prompt-cache/<profile>"`). `llmpick show` reports its size and `llmpick clear-cache` empties it. Give it a folder of its own: `clear-cache` deletes everything in it, and refuses `/`, your home folder and any folder that holds the profiles file, the engine or the model's files. |
 
 Write speeds as generation tokens per second at **3K / 32K / 100K prompt tokens**, in that
 order. For example, `local = "38 / 30"` records 38 tok/s at 3K and 30 tok/s at 32K, with

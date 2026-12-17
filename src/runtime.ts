@@ -675,6 +675,14 @@ export function safeCacheDir(p: Profile): string {
     const realHome = existsSync(home) ? realpathSync(home) : home;
     if (real === "/" || real === realHome)
       throw new UserError(`Refusing to clear cache path "${dir}" (resolves to "${real}") on ${p.id}.`);
+    // A cache set one folder too high (~/.cache, the models folder) would take what lives beside it.
+    const kept = [configPath(), p.engine.bin, p.model.dir, ...p.model.files.map((f) => f.path)].filter(Boolean);
+    for (const path of kept) {
+      const abs = existsSync(path) ? realpathSync(path) : resolvePath(path);
+      const rel = relative(real, abs);
+      if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel)))
+        throw new UserError(`Refusing to clear cache path "${dir}" on ${p.id}: it holds ${abs}.`);
+    }
   }
   return dir;
 }
