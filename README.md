@@ -130,6 +130,7 @@ llmpick show <id>           a profile (how it runs), a model (files, disk use, e
                             or an engine (program, version, models); --model or --engine
                             when a profile has the same id
 llmpick download <profile>  fetch the profile's missing model files
+llmpick clear-cache <profile>  delete the profile's prompt cache on disk (restarts if serving)
 llmpick bench [profile]     measure its speed here (starting it if needed) and offer to
                             save it as the profile's measured speed (`local`)
 llmpick init                write a starter profiles file to edit

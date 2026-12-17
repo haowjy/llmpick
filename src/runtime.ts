@@ -6,10 +6,10 @@
 // state file: a server outlives the shell that started it, and status is
 // correct after a crash or a reboot.
 
-import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir, totalmem } from "node:os";
-import { basename, join, relative } from "node:path";
-import { type Config, type Engine, type Harness, type Model, type ModelFile, type Profile, type Served, UserError } from "./config";
+import { basename, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
+import { type Config, type Engine, type Harness, type Model, type ModelFile, type Profile, type Served, UserError, configPath } from "./config";
 import type { Measure } from "./bench";
 import { connect, connected, variables } from "./harness";
 
@@ -66,6 +66,7 @@ export type ProfileStatus = {
   vram: number | null; // MiB held by the unit's main process
   harnesses: Harness[]; // harnesses whose entry points at this profile now
   last: Measure | null; // the last request's speed, from the engine's log; llama.cpp writes it, others don't
+  cache: number | null; // bytes on disk in profile.cache; null when the profile has no cache folder
 };
 
 /**
@@ -304,6 +305,23 @@ function onDisk(m: Model): (ModelFile & { size: number | null })[] {
   return [{ key: "files", name: `${basename(m.dir)}/`, path: m.dir, size: weights.length && !unfinished ? size : null }];
 }
 
+/** Total bytes of regular files inside `dir`, recursively; 0 when the folder is missing. */
+function dirBytes(dir: string): number {
+  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return 0;
+  let entries: string[];
+  try {
+    entries = readdirSync(dir, { encoding: "utf8", recursive: true });
+  } catch {
+    return 0;
+  }
+  let total = 0;
+  for (const name of entries) {
+    const st = lstatSync(join(dir, name), { throwIfNoEntry: false });
+    if (st?.isFile()) total += st.size;
+  }
+  return total;
+}
+
 /** Metal lets the GPU wire about 75% of unified memory by default; llama.cpp maps the model file, so its size counts against that. */
 function memory(g: Gpu | null): Memory {
   if (g?.kind === "unified") return { total: totalmem(), gpu: Math.round(totalmem() * 0.75) };
@@ -338,6 +356,7 @@ export async function snapshot(cfg: Config): Promise<Snapshot> {
         vram: g?.apps.find((a) => a.pid === unit.pid)?.used ?? null, // unified memory has no per-program figure; `unit.ram` is it
         harnesses: unit.state === "running" ? connected(cfg.harnesses, endpoint(profile)) : [],
         last: unit.state === "running" ? lastRequest(await logTail(profile.id, 400)) : null,
+        cache: profile.cache ? dirBytes(profile.cache) : null,
       };
     }),
   );
@@ -634,4 +653,63 @@ export async function freeSpace(dir: string): Promise<string> {
   const line = (await run(["df", "-Pk", d])).out.trim().split("\n").pop()!;
   const kb = Number(line.split(/\s+/)[3]);
   return Number.isFinite(kb) ? `${((kb * 1024) / 1e9).toFixed(1)} GB` : line;
+}
+
+/**
+ * Validates that a profile's cache folder is safe to empty: configured, absolute,
+ * and neither `/` nor the user's home folder (including through a symlink).
+ */
+export function safeCacheDir(p: Profile): string {
+  if (!p.cache || !p.cache.trim())
+    throw new UserError(`${p.id} has no cache folder. Set \`cache\` on [profiles.${p.id}] in ${configPath()}.`);
+  if (!isAbsolute(p.cache))
+    throw new UserError(`Refusing to clear relative cache path "${p.cache}" on ${p.id}; use an absolute path or ~/.`);
+  const dir = resolvePath(p.cache);
+  const home = resolvePath(homedir());
+  if (dir === "/" || dir === home)
+    throw new UserError(`Refusing to clear cache path "${dir}" on ${p.id}.`);
+  const st = statSync(dir, { throwIfNoEntry: false });
+  if (st) {
+    if (!st.isDirectory()) throw new UserError(`Cache path ${dir} on ${p.id} is not a directory.`);
+    const real = realpathSync(dir);
+    const realHome = existsSync(home) ? realpathSync(home) : home;
+    if (real === "/" || real === realHome)
+      throw new UserError(`Refusing to clear cache path "${dir}" (resolves to "${real}") on ${p.id}.`);
+  }
+  return dir;
+}
+
+function emptyDir(dir: string): void {
+  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  for (const entry of readdirSync(dir)) rmSync(join(dir, entry), { recursive: true, force: true });
+}
+
+export type ClearResult = { path: string; freed: number; restarted: boolean; problems: string[] };
+
+/**
+ * Empties a profile's prompt cache folder. If the profile is live, stops it first
+ * (so any shutdown flush finishes before deletion), empties the folder, and starts it again.
+ */
+export async function clearCache(
+  cfg: Config,
+  p: Profile,
+  onStage: (stage: string, detail: string) => void,
+  cancel?: AbortSignal,
+): Promise<ClearResult> {
+  const dir = safeCacheDir(p);
+  const snap = await snapshot(cfg);
+  cancel?.throwIfAborted();
+  const wasLive = isLive(statusOf(snap, p));
+  if (wasLive) {
+    onStage(`stopping ${p.id}`, "");
+    await stopOne(p);
+    cancel?.throwIfAborted();
+  }
+  // Measure after stopping so bytes flushed to disk on SIGTERM are counted too.
+  const freed = dirBytes(dir);
+  emptyDir(dir);
+  if (!wasLive) return { path: dir, freed, restarted: false, problems: [] };
+  cancel?.throwIfAborted();
+  const problems = await serve(cfg, p, onStage, cancel);
+  return { path: dir, freed, restarted: true, problems };
 }

@@ -8,8 +8,8 @@ import { useEffect, useRef, useState } from "react";
 import { Box, Text, render, useApp, useInput, useWindowSize } from "ink";
 import Spinner from "ink-spinner";
 import { type Config, matchText, search } from "./config";
-import { SELF, type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, attach, endpoint, reveal, isLive, live, logCommand, missing, noHf, plan, serve, snapshot, stopAll, sync } from "./runtime";
-import { COLUMNS, type Go, type Row, ago, detail, dim, engineDetail, modelDetail, engineLabel, engineTitle, gb, harnessLine, memoryLine, mib, pad, phase, speed, stopQuestion, visible } from "./ui";
+import { SELF, type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, attach, clearCache, endpoint, reveal, isLive, live, logCommand, missing, noHf, plan, serve, snapshot, stopAll, sync } from "./runtime";
+import { COLUMNS, type Go, type Row, ago, cacheSize, clearCacheQuestion, detail, dim, engineDetail, modelDetail, engineLabel, engineTitle, gb, harnessLine, memoryLine, mib, pad, phase, shortPath, speed, stopQuestion, visible } from "./ui";
 
 type Flash = { text: string; error: boolean };
 type View = "model" | "engine";
@@ -102,7 +102,12 @@ function describe(snap: Snapshot, at: Extract<Go, { to: string }>): Target | nul
   const e = snap.engines.find((x) => x.engine.id === at.id);
   return e ? { title: `${engineTitle(e.engine)}  engine`, rows: engineDetail(e, snap) } : null;
 }
-const goWhat = (go: Go | undefined) => (!go ? "—" : "to" in go ? `${go.to} details` : "open" in go ? (go.open.startsWith("http") ? "open page" : "open folder") : "download");
+const goWhat = (go: Go | undefined) =>
+  !go ? "—"
+  : "to" in go ? `${go.to} details`
+  : "open" in go ? (go.open.startsWith("http") ? "open page" : "open folder")
+  : "download" in go ? "download"
+  : "clear cache";
 
 function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const { exit, suspendTerminal } = useApp();
@@ -263,13 +268,41 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
     setView(next);
   }
 
-  /** Enter on a detail row: open what it names, open its page or folder outside, or fetch the model. */
+  /** Enter on a detail row: open what it names, open its page or folder outside, fetch the model, or clear its prompt cache. */
   function follow(go: Go | undefined) {
     if (!go) return;
     if ("to" in go) return (setTrail([...trail, go]), setDetailSel(0));
     if ("open" in go) return (reveal(go.open), say(`Opened ${go.open}`));
-    const s = snap.profiles.find((x) => x.profile.id === go.download);
-    if (s && !working.current) start(s);
+    if ("download" in go) {
+      const s = snap.profiles.find((x) => x.profile.id === go.download);
+      if (s && !working.current) start(s);
+      return;
+    }
+    const s = snap.profiles.find((x) => x.profile.id === go.clearCache);
+    if (s && !working.current) clearProfileCache(s);
+  }
+
+  function clearProfileCache(s: ProfileStatus) {
+    const p = s.profile;
+    const liveNow = isLive(s);
+    setAsk({
+      text: clearCacheQuestion(s),
+      yes: () => {
+        const cancel = new AbortController();
+        const action: Action = liveNow ? { kind: "start", cancel } : { kind: "stop" };
+        return act(action, `clearing cache for ${p.id}`, async () => {
+          try {
+            const res = await clearCache(cfg, p, (stage, info) => setBusy(info ? `${stage} · ${info}` : stage), cancel.signal);
+            const msg = res.freed ? `Cleared ${cacheSize(res.freed)} from ${shortPath(res.path)}.` : `Cleared cache for ${p.id}.`;
+            return ended(msg, res.problems);
+          } catch (e) {
+            if (!cancel.signal.aborted || e !== cancel.signal.reason) throw e;
+            setBusy(`stopping ${p.id}`);
+            return stop(p.id);
+          }
+        });
+      },
+    });
   }
 
   /** ←→: the previous or next model (or engine), keeping whatever is shown for it: its pairings, its details. */
@@ -352,7 +385,7 @@ function App({ cfg, first }: { cfg: Config; first: Snapshot }) {
   const keys: [string, string, boolean][] = [
     ["↑↓", "move", modal || (!detailOpen && (open ? list.length : grouped.length) <= 1)],
     ["←→", `${view}s`, modal || grouped.length <= 1],
-    ["enter", detailOpen ? goWhat(row?.[2]) : enterWhat, modal || (detailOpen ? !row?.[2] : !enterable || (!!busy && !!open))],
+    ["enter", detailOpen ? goWhat(row?.[2]) : enterWhat, modal || (detailOpen ? !row?.[2] || (!!busy && ("download" in row[2] || "clearCache" in row[2])) : !enterable || (!!busy && !!open))],
     ["s", "stop", modal || (busy ? working.current?.kind !== "start" : !serving.length)],
     ["r", "restart", modal || !!busy || !serving.length],
     ["l", "logs", modal || !!busy || !cur],

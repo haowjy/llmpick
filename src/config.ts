@@ -43,6 +43,7 @@ export type Profile = {
   context: string;
   note: string;
   args: string[];
+  cache?: string;
   published?: string;
   local?: string;
 };
@@ -181,9 +182,22 @@ export function loadConfig(): Config {
       p.model === undefined ? models.get(id)!
       : inline.length ? bad(where, `names model "${p.model}" and also has ${inline.join(", ")}; those belong on the model`)
       : (models.get(p.model) ?? bad(where, `names an unknown model "${p.model}"`));
+    let cache: string | undefined;
+    if (p.cache !== undefined) {
+      if (typeof p.cache !== "string" || !p.cache.trim()) bad(where, "needs `cache` as a folder path");
+      cache = expandHome(p.cache);
+    }
     const values: Record<string, string> = { port: String(p.port), dir: model.dir };
+    if (cache) values.cache = cache;
     for (const f of model.files) values[f.key] = f.path;
-    for (const k of names(p.args)) if (!Object.hasOwn(values, k)) bad(where, `uses {${k}} in args, which is not port, dir or a file name`);
+    for (const k of names(p.args))
+      if (!Object.hasOwn(values, k))
+        bad(
+          where,
+          k === "cache"
+            ? "uses {cache} in args, which needs `cache` on the profile"
+            : `uses {${k}} in args, which is not port, dir, cache or a file name`,
+        );
     const args: string[] = fill(p.args.map(String), values);
     profiles.push({
       id,
@@ -193,6 +207,7 @@ export function loadConfig(): Config {
       context: p.context ?? "",
       note: p.note ?? "",
       args,
+      cache,
       published: p.published,
       local: p.local,
     });

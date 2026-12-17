@@ -1,8 +1,9 @@
 // Wording and formatting shared by the commands and the dashboard.
 
+import { homedir } from "node:os";
 import type { Measure } from "./bench";
 import { type Engine } from "./config";
-import { type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, endpoint, huggingFace, missing, need } from "./runtime";
+import { type EngineStatus, type ModelStatus, type ProfileStatus, type Snapshot, endpoint, huggingFace, isLive, missing, need } from "./runtime";
 
 const color = !!process.stdout.isTTY && !process.env.NO_COLOR;
 const sgr = (code: string) => (s: string) => (color ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -18,6 +19,18 @@ export const pad = (s: string, w: number) => s + " ".repeat(Math.max(0, w - visi
 export const gb = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 export const mib = (m: number) => `${(m / 1024).toFixed(1)} GB`;
 const memSize = (bytes: number) => (bytes < 100e6 ? `${Math.max(1, Math.round(bytes / 1e6))} MB` : gb(bytes));
+
+export function cacheSize(bytes: number): string {
+  if (bytes < 1000) return `${bytes} B`;
+  if (bytes < 1e6) return `${Math.round(bytes / 1e3)} KB`;
+  if (bytes < 100e6) return `${Math.round(bytes / 1e6)} MB`;
+  return gb(bytes);
+}
+
+export function shortPath(path: string): string {
+  const home = homedir();
+  return path === home ? "~" : path.startsWith(`${home}/`) ? `~${path.slice(home.length)}` : path;
+}
 
 export function ago(epochSeconds: number): string {
   const s = Math.max(0, Math.round(Date.now() / 1000 - epochSeconds));
@@ -122,11 +135,18 @@ export function stopQuestion(id: string, stops: string[]): string | null {
   return stops.length === 1 && stops[0] === id ? `Restart ${id}?` : `Stop ${stops.join(", ")} and start ${id}?`;
 }
 
+/** The question to ask before clearing a profile's prompt cache. */
+export function clearCacheQuestion(s: ProfileStatus): string {
+  const p = s.profile;
+  const what = s.cache ? `${cacheSize(s.cache)} cache` : "cache";
+  return isLive(s) ? `Stop ${p.id}, clear ${what}, and restart it?` : `Clear ${what} for ${p.id}?`;
+}
+
 /**
  * Where a detail row leads when chosen in the dashboard: another thing's details, a page or
- * folder opened outside, or a download. The command line prints the rows and ignores this.
+ * folder opened outside, a download, or clearing a prompt cache. The command line prints the rows and ignores this.
  */
-export type Go = { to: "profile" | "model" | "engine"; id: string } | { open: string } | { download: string };
+export type Go = { to: "profile" | "model" | "engine"; id: string } | { open: string } | { download: string } | { clearCache: string };
 export type Row = [label: string, value: string, go?: Go];
 type Rows = Row[];
 const collect = () => {
@@ -195,6 +215,10 @@ export function detail(s: ProfileStatus, snap: Snapshot): Rows {
   add("engine", `${engineLabel(s)}  ${s.bin ? dim(s.bin) : red(`not installed (${p.engine.requires ?? p.engine.bin})`)}`, { to: "engine", id: p.engine.id });
   if (missing(s).length && p.model.repo) add("download", `llmpick download ${p.id}`, { download: p.id });
   add("context", p.context);
+  if (p.cache) {
+    const size = s.cache ? cacheSize(s.cache) : dim("empty");
+    add("cache", `${size}  ${dim(shortPath(p.cache))}`, s.cache || isLive(s) ? { clearCache: p.id } : undefined);
+  }
   add("published", p.published && `${p.published} ${dim("tok/s")}`);
   add("measured", p.local ? `${p.local} ${dim("tok/s here")}` : dim(`not yet: llmpick bench ${p.id}`));
   if (s.last) add("last request", rates(s.last));
