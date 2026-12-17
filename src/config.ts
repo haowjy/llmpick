@@ -2,7 +2,7 @@
 
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve as resolvePath } from "node:path";
 import { fill, names } from "./template";
 
 export type Engine = {
@@ -184,8 +184,10 @@ export function loadConfig(): Config {
       : (models.get(p.model) ?? bad(where, `names an unknown model "${p.model}"`));
     let cache: string | undefined;
     if (p.cache !== undefined) {
-      if (typeof p.cache !== "string" || !p.cache.trim()) bad(where, "needs `cache` as a folder path");
-      cache = expandHome(p.cache);
+      // clear-cache empties it, so it must not depend on the directory llmpick runs from.
+      const path = typeof p.cache === "string" ? expandHome(p.cache) : "";
+      if (!isAbsolute(path)) bad(where, "needs `cache` as a folder path that starts with / or ~/");
+      cache = resolvePath(path);
     }
     const values: Record<string, string> = { port: String(p.port), dir: model.dir };
     if (cache) values.cache = cache;

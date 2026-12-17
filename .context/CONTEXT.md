@@ -125,7 +125,9 @@ output, the dashboard and `--json`.
 
 One poll costs the supervisor query (`systemctl show` on Linux, one `launchctl print` per
 profile on macOS), two `nvidia-smi` queries when that tool exists (one `vm_stat` on macOS), one HTTP request per
-running profile, and a read of each harness config file.
+running profile, a read of each harness config file, and a walk of each profile's `cache`
+folder for its size. The walk does not follow links, so its cost is the number of entries in
+the folder itself: a handful of files for an engine's prompt cache.
 
 ## The dashboard
 

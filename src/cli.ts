@@ -236,7 +236,7 @@ async function main() {
     }
     case "clear-cache": {
       const p = resolve(cfg, terms);
-      const dir = safeCacheDir(p);
+      const dir = safeCacheDir(cfg, p);
       const snap = await snapshot(cfg);
       const s = statusOf(snap, p);
       if (!s.cache && !isLive(s)) return console.log(`Cache for ${p.id} is already empty (${shortPath(dir)}).`);
